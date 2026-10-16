@@ -39,3 +39,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# showreel render tooling and intermediate frames (the finished reel lives in public/showreel)
+/showreel/node_modules
+/showreel/out

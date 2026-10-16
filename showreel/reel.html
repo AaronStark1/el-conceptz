@@ -1,0 +1,2366 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>El Conceptz Showreel</title>
+    <!--
+  El Conceptz showreel: 15 seconds at 120 BPM, 1920 x 1080.
+
+  Every style is computed from time inside window.seek(t). Nothing animates on its own and no
+  state is carried between frames, so any frame can be rendered in any order. render.mjs drives
+  seek() frame by frame and asks window.renderAudio() for the soundtrack. Open the page with
+  ?play to watch it live (click once for sound), or with ?t=10.2 to inspect a single frame.
+
+  The through-line is the orange square of the El Conceptz mark. It starts as the column node of
+  the hero's floor plan, strikes out the problem, becomes the "+" of 20+, the lightbox's next
+  button, the services dimension line and the before/after divider, then locks back into the mark.
+-->
+    <style>
+      @font-face {
+        font-family: "Cormorant Garamond";
+        src: url("fonts/cormorant-garamond-latin.woff2") format("woff2");
+        font-weight: 300 700;
+        font-style: normal;
+        font-display: block;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: #f7f4ef;
+      }
+      body {
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+      }
+      #stage {
+        position: relative;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: #f7f4ef;
+        font-family: "Cormorant Garamond", Georgia, serif;
+        font-weight: 600;
+        color: #7c3a21;
+        -webkit-font-smoothing: antialiased;
+        font-kerning: normal;
+        font-feature-settings: "kern", "liga";
+      }
+      .clip {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        display: none;
+        mask-repeat: no-repeat;
+        -webkit-mask-repeat: no-repeat;
+      }
+      .world {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 1920px;
+        height: 1080px;
+        transform-origin: 0 0;
+      }
+      .abs {
+        position: absolute;
+      }
+      .line {
+        position: absolute;
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .w {
+        display: inline-block;
+      }
+      .frame {
+        position: absolute;
+        overflow: hidden;
+      }
+      .layer {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        height: 100%;
+        mask-repeat: no-repeat;
+        -webkit-mask-repeat: no-repeat;
+      }
+      .layer img {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+      }
+      svg {
+        overflow: visible;
+      }
+      #fx,
+      #cur {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 1920px;
+        height: 1080px;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage"></div>
+    <script>
+      "use strict";
+      const W = 1920,
+        H = 1080;
+      const C = {
+        ivory: "#F7F4EF",
+        warm: "#FCFBF8",
+        linen: "#EFE9E1",
+        stone: "#E8E2D9",
+        ink: "#7C3A21",
+        inkMuted: "#9A5B43",
+        slate: "#2F3941",
+        brick: "#F4510A",
+        teal: "#2F8F8A",
+        gray: "#B9C1C4",
+      };
+      const inkA = (a) => `rgba(124,58,33,${a.toFixed(3)})`;
+      const ivoryA = (a) => `rgba(247,244,239,${a.toFixed(3)})`;
+
+      /* ------------------------------------------------------------------------------------------
+   Time math. Springs and exponential eases, all pure functions of time.
+   ------------------------------------------------------------------------------------------ */
+      const TAU = Math.PI * 2;
+      const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
+      const lerp = (a, b, k) => a + (b - a) * k;
+      const prog = (t, t0, d) => clamp((t - t0) / d);
+      /** Step response of a damped spring released from rest: 0 until dt > 0, then settles on 1. */
+      function spring(dt, f = 2.5, z = 0.82) {
+        if (dt <= 0) return 0;
+        const w = TAU * f;
+        if (z >= 1) return 1 - Math.exp(-w * dt) * (1 + w * dt);
+        const wd = w * Math.sqrt(1 - z * z);
+        return 1 - Math.exp(-z * w * dt) * (Math.cos(wd * dt) + ((z * w) / wd) * Math.sin(wd * dt));
+      }
+      const sp = (t, t0, f, z) => spring(t - t0, f, z);
+      const expoOut = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : 1 - Math.pow(2, -10 * x));
+      const expoInOut = (x) =>
+        x <= 0
+          ? 0
+          : x >= 1
+            ? 1
+            : x < 0.5
+              ? Math.pow(2, 20 * x - 10) / 2
+              : (2 - Math.pow(2, -20 * x + 10)) / 2;
+      const smooth = (x) => {
+        x = clamp(x);
+        return x * x * (3 - 2 * x);
+      };
+      /** A press: quick down, sprung release. 0, then about 1, then back to 0. */
+      const bump = (t, t0, hold = 0.06) => sp(t, t0, 9, 1) - sp(t, t0 + hold, 3.4, 0.74);
+      const bz = (a, b, c, k) => (1 - k) * (1 - k) * a + 2 * (1 - k) * k * b + k * k * c;
+      /** Finite-difference speed of any pure function of time that returns [x, y]. */
+      function velocity(fn, t, h = 1 / 360) {
+        const a = fn(t - h),
+          b = fn(t + h);
+        return [(b[0] - a[0]) / (2 * h), (b[1] - a[1]) / (2 * h)];
+      }
+      const deriv = (fn, t, h = 1 / 360) => (fn(t + h) - fn(t - h)) / (2 * h);
+      /** Mask feather in px from an edge speed in px/s: just enough to merge the motion-blur subframes. */
+      const featherFor = (speed) => clamp(Math.abs(speed) / 170, 1.2, 70);
+
+      /* ------------------------------------------------------------------------------------------
+   DOM helpers
+   ------------------------------------------------------------------------------------------ */
+      const NS = "http://www.w3.org/2000/svg";
+      const px = (v) => `${v}px`;
+      function div(parent, style = {}, cls = "") {
+        const e = document.createElement("div");
+        if (cls) e.className = cls;
+        Object.assign(e.style, style);
+        parent.appendChild(e);
+        return e;
+      }
+      function svgEl(tag, attrs = {}, parent = null) {
+        const e = document.createElementNS(NS, tag);
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+        if (parent) parent.appendChild(e);
+        return e;
+      }
+      function setA(e, attrs) {
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+      }
+      const stage = document.getElementById("stage");
+      const imgs = [];
+      const worlds = [];
+      function makeWorld(bg) {
+        // The clip carries the room colour too, so a camera pan never shows past the world's edge.
+        const clip = div(stage, { background: bg }, "clip");
+        const w = div(clip, { background: bg }, "world");
+        const o = { clip, w };
+        worlds.push(o);
+        return o;
+      }
+      const show = (o, on) => {
+        o.clip.style.display = on ? "block" : "none";
+      };
+
+      /** A line of type whose words rise out of the line's own mask. Placed by baseline once fonts load. */
+      const lines = [];
+      function line(parent, o) {
+        const pad = o.pad ?? 0.4;
+        const box = Math.round(o.size * (1 + pad));
+        const el = div(
+          parent,
+          {
+            left: px(o.x ?? 0),
+            top: "0px",
+            height: px(box),
+            lineHeight: px(box),
+            fontSize: px(o.size),
+            fontWeight: String(o.weight ?? 600),
+            color: o.color ?? C.ink,
+            letterSpacing: `${o.ls ?? -0.015}em`,
+            fontFeatureSettings: o.tnum ? '"kern","liga","tnum"' : '"kern","liga"',
+          },
+          "line"
+        );
+        const words = o.words.map((wd, i) => {
+          const s = document.createElement("span");
+          s.className = "w";
+          if (wd.weight) s.style.fontWeight = String(wd.weight);
+          if (wd.color) s.style.color = wd.color;
+          let letters = null;
+          if (wd.letters) {
+            letters = [...wd.text].map((ch) => {
+              const l = document.createElement("span");
+              l.textContent = ch;
+              s.appendChild(l);
+              return l;
+            });
+          } else s.textContent = wd.text;
+          el.appendChild(s);
+          if (i < o.words.length - 1 && wd.space !== false)
+            el.appendChild(document.createTextNode(" "));
+          return { el: s, letters, text: wd.text };
+        });
+        const probe = document.createElement("span");
+        Object.assign(probe.style, { display: "inline-block", width: "0px", height: "0px" });
+        el.appendChild(probe);
+        const L = { el, words, probe, o, box, x: o.x ?? 0, top: 0 };
+        lines.push(L);
+        return L;
+      }
+      function placeLine(L) {
+        const off = L.probe.offsetTop + L.probe.offsetHeight;
+        L.top = L.o.baseline - off;
+        L.el.style.top = px(L.top);
+      }
+      function setX(L, x) {
+        L.x = x;
+        L.el.style.left = px(x);
+      }
+      /** Word rise: 0 is hidden below its mask, 1 is seated. Negative leaves upwards. */
+      const rise = (span, k) => {
+        span.style.transform = `translateY(${((1 - k) * 106).toFixed(2)}%)`;
+      };
+      const leave = (span, k) => {
+        span.style.transform = `translateY(${(-k * 106).toFixed(2)}%)`;
+      };
+
+      function rectOf(node) {
+        const s = stage.getBoundingClientRect(),
+          r = node.getBoundingClientRect();
+        return { x: r.left - s.left, y: r.top - s.top, w: r.width, h: r.height };
+      }
+      const ctx2d = document.createElement("canvas").getContext("2d");
+      function ink(text, size, weight = 600) {
+        ctx2d.font = `${weight} ${size}px "Cormorant Garamond"`;
+        const m = ctx2d.measureText(text);
+        return { asc: m.actualBoundingBoxAscent, desc: m.actualBoundingBoxDescent, w: m.width };
+      }
+      function photoLayer(parent, src) {
+        const layer = div(parent, {}, "layer");
+        const img = document.createElement("img");
+        img.src = src;
+        layer.appendChild(img);
+        imgs.push(img);
+        return { layer, img };
+      }
+      function frame(parent, o) {
+        const el = div(
+          parent,
+          {
+            left: px(o.x),
+            top: px(o.y),
+            width: px(o.w),
+            height: px(o.h),
+            borderRadius: px(o.r ?? 0),
+            background: o.bg ?? C.stone,
+          },
+          "frame"
+        );
+        return { el, layers: o.srcs.map((src) => photoLayer(el, src)), ...o };
+      }
+      /** Feathered visibility mask: shows [x0,x1] x [y0,y1] of an element of size w x h. */
+      function maskRect(el, w, h, x0, y0, x1, y1, f = 1.2) {
+        const hf = Math.max(0.6, f / 2);
+        if (x0 <= -hf && y0 <= -hf && x1 >= w + hf && y1 >= h + hf) {
+          el.style.maskImage = "none";
+          el.style.webkitMaskImage = "none";
+          return;
+        }
+        const g = (dir, a) =>
+          `linear-gradient(${dir}, transparent ${(a - hf).toFixed(2)}px, #000 ${(a + hf).toFixed(2)}px)`;
+        const v = `${g("to right", x0)}, ${g("to left", w - x1)}, ${g("to bottom", y0)}, ${g("to top", h - y1)}`;
+        el.style.maskImage = v;
+        el.style.webkitMaskImage = v;
+        el.style.maskComposite = "intersect";
+        el.style.webkitMaskComposite = "source-in";
+      }
+      function icon(parent, d, cx, cy, size, color, sw = 1.75) {
+        const g = svgEl(
+          "g",
+          { transform: `translate(${cx - size / 2} ${cy - size / 2}) scale(${size / 24})` },
+          parent
+        );
+        svgEl(
+          "path",
+          {
+            d,
+            fill: "none",
+            stroke: color,
+            "stroke-width": sw,
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+          },
+          g
+        );
+        return g;
+      }
+
+      /* ------------------------------------------------------------------------------------------
+   Timeline. 120 BPM: one beat every 0.5 s, 30 beats. Scene changes land on the bar lines.
+   ------------------------------------------------------------------------------------------ */
+      const SCENES = [
+        [0, 2],
+        [2, 4],
+        [4, 6],
+        [6, 8],
+        [8, 12],
+        [12, 15],
+      ];
+      const LB_CLICKS = [4.5, 5.0, 5.5];
+      const SV_HOVER = [6.3, 6.5, 7.0, 7.5]; // the cursor reaches rows 1, 2, 3, 4 of the services index
+      const PRESS = 9.0,
+        RELEASE = 10.5,
+        CTA_CLICK = 14.5;
+
+      /* ------------------------------------------------------------------------------------------
+   WORLD 0 · the hero's floor plan, drawn out from its column node, and the problem in big type
+   ------------------------------------------------------------------------------------------ */
+      const W0 = makeWorld(C.ivory);
+      const planSvg = svgEl(
+        "svg",
+        { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: "abs", style: "left:0;top:0" },
+        W0.w
+      );
+      const pdefs = svgEl("defs", {}, planSvg);
+      const gridPat = svgEl(
+        "pattern",
+        { id: "grid", width: 48, height: 48, patternUnits: "userSpaceOnUse", x: 0, y: 321.6 },
+        pdefs
+      );
+      svgEl(
+        "path",
+        {
+          d: "M48 0 H0 V48",
+          fill: "none",
+          stroke: C.slate,
+          "stroke-opacity": 0.07,
+          "stroke-width": 1,
+        },
+        gridPat
+      );
+      const sheetClip = svgEl("clipPath", { id: "sheetClip" }, pdefs);
+      const sheetClipRect = svgEl("rect", { x: 624, y: 321.6, width: 0, height: 0 }, sheetClip);
+      // Hero plan geometry (the site's OpeningScene, wide composition, at 1920 x 1080), enlarged 1.3x.
+      const PLAN_K = 1.3,
+        NODE = { x: 624, y: 321.6 },
+        NODE_AT = { x: 620, y: 300 },
+        NODE_SIDE = 14.4 * PLAN_K;
+      const PLAN_OX = NODE_AT.x - PLAN_K * NODE.x,
+        PLAN_OY = NODE_AT.y - PLAN_K * NODE.y;
+      const planG = svgEl("g", {}, planSvg);
+      const sheetG = svgEl("g", { "clip-path": "url(#sheetClip)" }, planG);
+      svgEl(
+        "rect",
+        { x: -280, y: 321.6, width: 904, height: 980, fill: C.linen, "fill-opacity": 0.55 },
+        sheetG
+      );
+      svgEl("rect", { x: -280, y: 321.6, width: 904, height: 980, fill: "url(#grid)" }, sheetG);
+      // [path, opacity, width, start, duration]. Every wall starts at the node and runs outwards.
+      const PLAN = [
+        ["M624 321.6 H360", 0.3, 1.25, -0.2, 0.55],
+        ["M624 321.6 V648", 0.3, 1.25, -0.2, 0.6],
+        ["M607.2 338.4 H360", 0.2, 1, -0.1, 0.6],
+        ["M607.2 338.4 V648", 0.2, 1, -0.1, 0.62],
+        ["M192 321.6 H-300", 0.3, 1.25, 0.22, 0.8],
+        ["M192 338.4 H-300", 0.2, 1, 0.3, 0.8],
+        ["M624 768 V1300", 0.3, 1.25, 0.28, 0.8],
+        ["M607.2 768 V1300", 0.2, 1, 0.36, 0.8],
+        ["M360 321.6 V338.4 M192 321.6 V338.4", 0.3, 1, 0.5, 0.22],
+        ["M607.2 648 H624 M607.2 768 H624", 0.3, 1, 0.52, 0.22],
+        ["M360 330 H192", 0.3, 1, 0.56, 0.36],
+        ["M607.2 768 H487.2", 0.3, 1, 0.62, 0.3],
+        ["M487.2 768 A120 120 0 0 1 607.2 648", 0.28, 1, 0.72, 0.5],
+        ["M360 312 V280.8 M192 312 V280.8", 0.25, 1, 0.62, 0.26],
+        ["M374.4 288 H177.6", 0.25, 1, 0.74, 0.42],
+        ["M354 294 L366 282 M186 294 L198 282", 0.35, 1, 0.98, 0.2],
+        ["M-300 876 H456", 0.18, 1, 0.8, 0.65],
+        ["M456 868.8 V883.2", 0.25, 1, 1.28, 0.16],
+      ];
+      const planPaths = PLAN.map(([d, op, sw, t0, dur]) => ({
+        p: svgEl(
+          "path",
+          { d, fill: "none", stroke: C.slate, "stroke-opacity": op, "stroke-width": sw },
+          planG
+        ),
+        t0,
+        dur,
+        len: 0,
+      }));
+      const hookG = div(
+        W0.w,
+        { left: "0px", top: "0px", width: px(W), height: px(H), transformOrigin: "1200px 560px" },
+        "abs"
+      );
+      const HOOK_SIZE = 156,
+        HOOK_B1 = 488,
+        HOOK_B2 = 647;
+      const hookL1 = line(hookG, {
+        x: 760,
+        baseline: HOOK_B1,
+        size: HOOK_SIZE,
+        words: [{ text: "Rooms" }, { text: "that" }, { text: "feel" }],
+      });
+      const hookL2 = line(hookG, {
+        x: 760,
+        baseline: HOOK_B2,
+        size: HOOK_SIZE,
+        words: [{ text: "wrong.", letters: true }],
+      });
+      const HOOK_RISE = [0.0, 0.5, 0.56, 1.0];
+
+      /* ------------------------------------------------------------------------------------------
+   WORLD 1 · the Studio section's figure: 20+ years
+   ------------------------------------------------------------------------------------------ */
+      const W1 = makeWorld(C.warm);
+      const NUM_SIZE = 450,
+        NUM_BASE = 618;
+      const numL = line(W1.w, {
+        size: NUM_SIZE,
+        baseline: NUM_BASE,
+        pad: 0.25,
+        words: [{ text: "2", space: false }, { text: "0" }],
+      });
+      const LAB_SIZE = 62;
+      const labL1 = line(W1.w, {
+        size: LAB_SIZE,
+        baseline: NUM_BASE,
+        weight: 500,
+        color: C.inkMuted,
+        ls: -0.005,
+        words: [
+          { text: "years", weight: 600, color: C.ink },
+          { text: "of" },
+          { text: "designing" },
+        ],
+      });
+      const labL2 = line(W1.w, {
+        size: LAB_SIZE,
+        baseline: NUM_BASE + 74,
+        weight: 500,
+        color: C.inkMuted,
+        ls: -0.005,
+        words: [{ text: "and" }, { text: "building" }, { text: "interiors" }],
+      });
+      const PLUS = { arm: 0.2 * NUM_SIZE, thick: 0.031 * NUM_SIZE };
+
+      /* ------------------------------------------------------------------------------------------
+   WORLD 2 · the lightbox, opened on the Teak and Grey Stone Villa
+   ------------------------------------------------------------------------------------------ */
+      const W2 = makeWorld(C.slate);
+      const LB = {
+        photo: { x: 645, y: 104, w: 630, h: 840 },
+        btn: { x: 1794, y: 524 },
+        prev: { x: 126, y: 524 },
+      };
+      const LB_PHOTOS = [
+        "01-master-bedroom",
+        "03-dining",
+        "02-formal-living",
+        "04-home-theatre",
+      ].map((f) => `/images/projects/teak-stone-villa/${f}.jpg`);
+      const LB_CAPS = ["Master bedroom", "Dining room", "Formal living room", "Home theatre"];
+      const lbLabel = line(W2.w, {
+        x: 104,
+        baseline: 72,
+        size: 30,
+        color: ivoryA(0.85),
+        ls: 0,
+        words: "Teak and Grey Stone Villa".split(" ").map((text) => ({ text })),
+      });
+      const lbDigits = ["1", "2", "3", "4"].map((d) =>
+        line(W2.w, {
+          baseline: 72,
+          size: 30,
+          color: ivoryA(0.55),
+          ls: 0,
+          tnum: true,
+          words: [{ text: d }],
+        })
+      );
+      const lbOf = line(W2.w, {
+        baseline: 72,
+        size: 30,
+        color: ivoryA(0.55),
+        ls: 0,
+        tnum: true,
+        words: [{ text: "of" }, { text: "10" }],
+      });
+      const lbFrame = frame(W2.w, { ...LB.photo, r: 0, bg: "#3a444c", srcs: LB_PHOTOS });
+      const lbCaps = LB_CAPS.map((text) =>
+        line(W2.w, {
+          baseline: 1002,
+          size: 28,
+          weight: 500,
+          color: ivoryA(0.7),
+          ls: 0,
+          words: [{ text }],
+        })
+      );
+      const lbSvg = svgEl(
+        "svg",
+        { width: W, height: H, class: "abs", style: "left:0;top:0" },
+        W2.w
+      );
+      svgEl(
+        "circle",
+        {
+          cx: LB.prev.x,
+          cy: LB.prev.y,
+          r: 30,
+          fill: "none",
+          stroke: ivoryA(0.2),
+          "stroke-width": 1.5,
+        },
+        lbSvg
+      );
+      icon(lbSvg, "m15 18-6-6 6-6", LB.prev.x - 1, LB.prev.y, 26, ivoryA(0.8));
+      icon(lbSvg, "M18 6 6 18M6 6l12 12", 1816, 66, 28, ivoryA(0.8));
+
+      /* ------------------------------------------------------------------------------------------
+   WORLD 3 · the services index ("What we do"), hover swaps the photograph
+   ------------------------------------------------------------------------------------------ */
+      const W3 = makeWorld(C.linen);
+      const svRule = div(
+        W3.w,
+        {
+          left: "300px",
+          top: "150px",
+          width: "56px",
+          height: "3px",
+          background: inkA(0.3),
+          transformOrigin: "0 50%",
+        },
+        "abs"
+      );
+      const svHead = line(W3.w, {
+        x: 296,
+        baseline: 262,
+        size: 96,
+        words: [{ text: "What" }, { text: "we" }, { text: "do" }],
+      });
+      const svIntro = line(W3.w, {
+        x: 300,
+        baseline: 326,
+        size: 36,
+        weight: 500,
+        color: C.inkMuted,
+        ls: 0,
+        words: "One studio from the first sketch to the last fitting."
+          .split(" ")
+          .map((text) => ({ text })),
+      });
+      const SV_RULES = [388, 568, 812, 988];
+      const svRules = SV_RULES.map((y) =>
+        div(
+          W3.w,
+          {
+            left: "300px",
+            top: px(y),
+            width: "820px",
+            height: "1.5px",
+            background: inkA(0.2),
+            transformOrigin: "0 50%",
+          },
+          "abs"
+        )
+      );
+      const SV_ROWS = [
+        ["Residential interiors", 456],
+        ["Space planning", 524],
+        ["Custom furniture and joinery", 632],
+        ["Kitchens and wardrobes", 700],
+        ["False ceilings and lighting", 768],
+        ["Bathroom renovation", 876],
+        ["Turnkey execution", 944],
+      ];
+      const SV_TX = 470;
+      const svTitles = SV_ROWS.map(([text, b]) =>
+        line(W3.w, { x: SV_TX, baseline: b, size: 54, color: inkA(0.38), words: [{ text }] })
+      );
+      const svLabels = [
+        ["DESIGN", 456],
+        ["MAKE", 632],
+        ["BUILD", 876],
+      ].map(([text, b]) =>
+        line(W3.w, {
+          x: 300,
+          baseline: b - 9,
+          size: 21,
+          color: C.inkMuted,
+          ls: 0.16,
+          words: [{ text }],
+        })
+      );
+      const SV_PHOTOS = [
+        "/images/projects/brick-walnut-residence/06-dining-kitchen.jpg",
+        "/images/projects/teak-stone-villa/07-divider.jpg",
+        "/images/projects/walnut-apartment/04-kitchen-sink-run.jpg",
+        "/images/projects/walnut-apartment/05-passage-ceiling.jpg",
+      ];
+      const svFrame = frame(W3.w, {
+        x: 1236,
+        y: 376,
+        w: 490,
+        h: 612,
+        r: 8,
+        bg: C.stone,
+        srcs: SV_PHOTOS,
+      });
+
+      /* ------------------------------------------------------------------------------------------
+   WORLD 4 · before and after, with the sentence under the same divider
+   ------------------------------------------------------------------------------------------ */
+      const W4 = makeWorld(C.warm);
+      const BA = { x: 300, y: 56, w: 1320, h: 744 };
+      const baFrame = div(
+        W4.w,
+        {
+          left: px(BA.x),
+          top: px(BA.y),
+          width: px(BA.w),
+          height: px(BA.h),
+          borderRadius: "8px",
+          background: C.stone,
+        },
+        "frame"
+      );
+      const baBefore = photoLayer(baFrame, "/images/projects/walnut-apartment/before-kitchen.jpg");
+      const baAfter = photoLayer(baFrame, "/images/projects/walnut-apartment/01-kitchen-wide.jpg");
+      function tag(text) {
+        const e = div(
+          W4.w,
+          {
+            padding: "10px 12px 9px 15px",
+            borderRadius: "6px",
+            background: "rgba(47,57,65,0.8)",
+            color: C.ivory,
+            fontSize: "22px",
+            lineHeight: "22px",
+            fontWeight: "600",
+            letterSpacing: "0.14em",
+          },
+          "abs"
+        );
+        e.textContent = text;
+        return e;
+      }
+      const tagBefore = tag("BEFORE"),
+        tagAfter = tag("AFTER");
+      const BA_SIZE = 112,
+        BA_BASE = 962;
+      const baWrongBox = div(W4.w, {}, "layer");
+      const baRightBox = div(W4.w, {}, "layer");
+      const baWrong = line(baWrongBox, {
+        baseline: BA_BASE,
+        size: BA_SIZE,
+        color: inkA(0.42),
+        words: [{ text: "Rooms" }, { text: "that" }, { text: "feel" }, { text: "wrong." }],
+      });
+      const baRight = line(baRightBox, {
+        baseline: BA_BASE,
+        size: BA_SIZE,
+        color: C.ink,
+        words: [
+          { text: "Rooms" },
+          { text: "that" },
+          { text: "feel" },
+          { text: "right.", color: C.brick },
+        ],
+      });
+
+      /* ------------------------------------------------------------------------------------------
+   WORLD 5 · the end card: the mark locks around the square, then the name and the way in
+   ------------------------------------------------------------------------------------------ */
+      const W5 = makeWorld(C.ivory);
+      const TEAL_D =
+        "M6 0H65A6 6 0 0 1 71 6V13H24.6V46H71V65A6 6 0 0 1 65 71H6A6 6 0 0 1 0 65V6A6 6 0 0 1 6 0Z";
+      const GRAY_D =
+        "M75.3 16.4H106.8A6 6 0 0 1 112.8 22.4V83.7A6 6 0 0 1 106.8 89.7H49.1V76.7H87.3V40H75.3Z";
+      const SQ = { x: 49.1, y: 16.4, w: 21.9, h: 23.6 }; // the orange square, in mark units
+      const MARK = { w: 236 };
+      MARK.k = MARK.w / 112.8;
+      MARK.h = 89.7 * MARK.k;
+      const markSvg = svgEl(
+        "svg",
+        { width: MARK.w, height: MARK.h, viewBox: "0 0 112.8 89.7", class: "abs" },
+        W5.w
+      );
+      const mdefs = svgEl("defs", {}, markSvg);
+      // Each bracket is revealed by a rectangle that grows outwards from the square's own edges.
+      const tealClipR = svgEl(
+        "rect",
+        { x: SQ.x, y: SQ.y, width: 0, height: 0 },
+        svgEl("clipPath", { id: "tealClip" }, mdefs)
+      );
+      const grayClipR = svgEl(
+        "rect",
+        { x: SQ.x, y: SQ.y, width: 0, height: 0 },
+        svgEl("clipPath", { id: "grayClip" }, mdefs)
+      );
+      const tealP = svgEl(
+        "path",
+        { d: TEAL_D, fill: C.teal },
+        svgEl("g", { "clip-path": "url(#tealClip)" }, markSvg)
+      );
+      const grayP = svgEl(
+        "path",
+        { d: GRAY_D, fill: C.gray },
+        svgEl("g", { "clip-path": "url(#grayClip)" }, markSvg)
+      );
+      const WM = { w: 398, h: 398 * (142 / 841) };
+      const wmBox = div(W5.w, { width: px(WM.w + 4), height: px(WM.h + 2) }, "abs");
+      const wmImg = document.createElement("img");
+      wmImg.src = "/brand/el-conceptz-wordmark.png";
+      Object.assign(wmImg.style, {
+        position: "absolute",
+        left: "0px",
+        top: "0px",
+        width: px(WM.w),
+        height: px(WM.h),
+      });
+      wmBox.appendChild(wmImg);
+      imgs.push(wmImg);
+      const endRule = div(
+        W5.w,
+        { width: "152px", height: "1.5px", background: inkA(0.25), transformOrigin: "50% 50%" },
+        "abs"
+      );
+      const CTA = { h: 78, padX: 40, size: 36 };
+      const ctaMask = div(W5.w, { overflow: "hidden" }, "abs");
+      const ctaPill = div(
+        ctaMask,
+        {
+          left: "0px",
+          top: "0px",
+          height: px(CTA.h),
+          borderRadius: px(CTA.h / 2),
+          overflow: "hidden",
+          transformOrigin: "50% 50%",
+        },
+        "abs"
+      );
+      const ctaBorder = div(
+        ctaPill,
+        {
+          left: "0px",
+          top: "0px",
+          width: "100%",
+          height: "100%",
+          borderRadius: px(CTA.h / 2),
+          border: `1.5px solid ${inkA(0.6)}`,
+        },
+        "abs"
+      );
+      function ctaContent(parent, color) {
+        const row = div(
+          parent,
+          {
+            left: "0px",
+            top: "0px",
+            height: "100%",
+            display: "flex",
+            alignItems: "center",
+            gap: "14px",
+            padding: `0 ${CTA.padX}px 0 ${CTA.padX + 2}px`,
+            whiteSpace: "nowrap",
+            fontSize: px(CTA.size),
+            fontWeight: "600",
+            color,
+            letterSpacing: "-0.005em",
+            lineHeight: "1",
+          },
+          "abs"
+        );
+        const text = document.createElement("span");
+        text.textContent = "Start a project";
+        text.style.transform = "translateY(-2px)";
+        row.appendChild(text);
+        const arrow = svgEl("svg", { width: 26, height: 26, viewBox: "0 0 24 24" }, row);
+        svgEl(
+          "path",
+          {
+            d: "M5 12h14M12 5l7 7-7 7",
+            fill: "none",
+            stroke: color,
+            "stroke-width": 1.9,
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+          },
+          arrow
+        );
+        return { row, text, arrow };
+      }
+      const ctaInk = ctaContent(ctaPill, C.ink);
+      const ctaFill = div(
+        ctaPill,
+        {
+          left: "0px",
+          top: "0px",
+          width: "100%",
+          height: "100%",
+          background: C.ink,
+          clipPath: "circle(0px at 0px 0px)",
+        },
+        "abs"
+      );
+      const ctaOn = ctaContent(ctaFill, C.ivory);
+      const contactL = line(W5.w, {
+        baseline: 0,
+        size: 30,
+        weight: 500,
+        color: C.inkMuted,
+        ls: 0.005,
+        words: [{ text: "+91 98958 12897 · elconceptz@gmail.com" }],
+      });
+
+      /* ------------------------------------------------------------------------------------------
+   Overlay: the through-line square (and everything it becomes), then the cursor
+   ------------------------------------------------------------------------------------------ */
+      const fx = svgEl("svg", { id: "fx", width: W, height: H, viewBox: `0 0 ${W} ${H}` }, stage);
+      const fxDefs = svgEl("defs", {}, fx);
+      const smearF = svgEl(
+        "filter",
+        { id: "smear", filterUnits: "userSpaceOnUse", "color-interpolation-filters": "sRGB" },
+        fxDefs
+      );
+      const smearBlur = svgEl("feGaussianBlur", { stdDeviation: "0 0" }, smearF);
+      const knobShadowF = svgEl(
+        "filter",
+        {
+          id: "knobShadow",
+          x: "-80%",
+          y: "-80%",
+          width: "260%",
+          height: "300%",
+          "color-interpolation-filters": "sRGB",
+        },
+        fxDefs
+      );
+      svgEl(
+        "feDropShadow",
+        { dx: 0, dy: 7, stdDeviation: 9, "flood-color": C.slate, "flood-opacity": 0.28 },
+        knobShadowF
+      );
+      const objOuter = svgEl("g", {}, fx);
+      const objBlur = svgEl("g", {}, objOuter);
+      const objInner = svgEl("g", {}, objBlur);
+      const rA = svgEl("rect", { fill: C.brick }, objInner);
+      const rB = svgEl("rect", { fill: C.brick }, objInner);
+      const knobG = svgEl("g", {}, objInner);
+      const disc = svgEl("circle", { fill: C.ivory }, knobG);
+      const ring = svgEl("circle", { fill: "none", stroke: C.brick, pathLength: 1 }, knobG);
+      const chevL = svgEl(
+        "path",
+        {
+          d: "M15 18 9 12l6-6",
+          fill: "none",
+          stroke: C.brick,
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        },
+        knobG
+      );
+      const chevR = svgEl(
+        "path",
+        {
+          d: "M9 18 15 12 9 6",
+          fill: "none",
+          stroke: C.brick,
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        },
+        knobG
+      );
+      const dot = svgEl("circle", { fill: C.brick }, objInner);
+
+      const cur = svgEl("svg", { id: "cur", width: W, height: H, viewBox: `0 0 ${W} ${H}` }, stage);
+      const curDefs = svgEl("defs", {}, cur);
+      const curShadowF = svgEl(
+        "filter",
+        { id: "curShadow", x: "-50%", y: "-50%", width: "200%", height: "200%" },
+        curDefs
+      );
+      svgEl(
+        "feDropShadow",
+        { dx: 0, dy: 1.5, stdDeviation: 1.6, "flood-color": "#000", "flood-opacity": 0.32 },
+        curShadowF
+      );
+      const curBlurF = svgEl("filter", { id: "curBlur", filterUnits: "userSpaceOnUse" }, curDefs);
+      const curBlur = svgEl("feGaussianBlur", { stdDeviation: "0 0" }, curBlurF);
+      const curOuter = svgEl("g", {}, cur);
+      const curBlurG = svgEl("g", {}, curOuter);
+      const curInner = svgEl("g", { filter: "url(#curShadow)" }, curBlurG);
+      // Hotspots at the origin: arrow tip, fingertip, centre of the resize arrows.
+      const curArrow = svgEl(
+        "path",
+        {
+          d: "M0 0 L0 22.8 L5.4 17.7 L9 26.2 L12.6 24.7 L9.1 16.4 L16.3 16.4 Z",
+          fill: "#141414",
+          stroke: "#fff",
+          "stroke-width": 1.5,
+          "stroke-linejoin": "round",
+        },
+        curInner
+      );
+      const curHand = svgEl(
+        "path",
+        {
+          d: "M-1.5 1.5C-1.5 .7-.8 0 0 0S1.5 .7 1.5 1.5V10H2V8.6C2 7.8 2.7 7.2 3.5 7.2S5 7.8 5 8.6V10.5H5.4V9.5C5.4 8.7 6.1 8.1 6.9 8.1S8.4 8.7 8.4 9.5V11.3H8.8V10.7C8.8 9.9 9.5 9.3 10.3 9.3S11.8 9.9 11.8 10.7V18C11.8 22.5 8.8 26 4.6 26H3.4C.8 26-1.1 24.9-2.6 22.8L-6.7 17C-7.2 16.3-7.1 15.3-6.4 14.8-5.7 14.2-4.7 14.3-4.1 15L-1.5 18Z",
+          fill: "#fff",
+          stroke: "#141414",
+          "stroke-width": 1.3,
+          "stroke-linejoin": "round",
+        },
+        curInner
+      );
+      const curEW = svgEl(
+        "path",
+        {
+          d: "M-15 0 L-8 -7 L-8 -3 L8 -3 L8 -7 L15 0 L8 7 L8 3 L-8 3 L-8 7 Z",
+          fill: "#141414",
+          stroke: "#fff",
+          "stroke-width": 1.5,
+          "stroke-linejoin": "round",
+        },
+        curInner
+      );
+
+      /* ------------------------------------------------------------------------------------------
+   Camera. A push of 4% per scene that carries across every cut, small punches on clicks,
+   and pans that follow the action. Each world is shown relative to the zoom it started on.
+   ------------------------------------------------------------------------------------------ */
+      const LN104 = Math.log(1.04);
+      const drift = (() => {
+        const dt = 0.002,
+          n = Math.ceil(15.6 / dt) + 2;
+        const rate = (t) => {
+          for (const [a, b] of SCENES) if (t < b) return LN104 / (b - a);
+          return LN104 / 3;
+        };
+        const arr = new Float64Array(n);
+        let acc = 0;
+        for (let i = 0; i < n; i++) {
+          arr[i] = acc;
+          let r = 0;
+          for (let k = -10; k <= 10; k++) r += rate(Math.max(0, i * dt + k * 0.02));
+          acc += (r / 21) * dt;
+        }
+        return (t) => {
+          const x = clamp(t, 0, 15.5) / dt,
+            i = Math.floor(x),
+            f = x - i;
+          return arr[i] + (arr[i + 1] - arr[i]) * f;
+        };
+      })();
+      const PUNCH = [
+        [4.5, 0.014],
+        [5.0, 0.014],
+        [5.5, 0.014],
+        [PRESS, 0.022],
+        [10.0, 0.028],
+        [CTA_CLICK, 0.018],
+      ];
+      const logZ = (t) =>
+        drift(t) + PUNCH.reduce((s, [t0, a]) => s + Math.log(1 + a * sp(t, t0, 2.0, 0.92)), 0);
+      const sceneScale = (k, t) => Math.exp(logZ(t) - logZ(SCENES[k][0]));
+      const recede = (t) => sp(t, 1.95, 1.7, 0.96); // the hero settles back as the Studio room slides over it
+
+      const M = {}; // layout measured at load
+      function cam(k, t) {
+        const S = sceneScale(k, t);
+        let cx = 960,
+          cy = 540,
+          oy = 0;
+        if (k === 0) {
+          cx = 975 + 30 * smooth(t / 2);
+          cy = 540 + 8 * smooth(t / 2);
+        } else if (k === 1) {
+          cx = 960 - 14 * smooth((t - 2) / 2);
+          cy = 548;
+          oy = H * (1 - recede(t));
+        } else if (k === 2) {
+          cx = 960 + 40 * smooth((t - 4) / 2);
+          cy = 524;
+        } else if (k === 3) {
+          cx = 970 + 12 * smooth((t - 6) / 2);
+          cy = 560 + 64 * smooth((t - 6.3) / 1.6);
+        }
+        // The camera trails the drag on a slow spring, so a fast whip never smears the room.
+        else if (k === 4) {
+          cx = 960 + 0.1 * (M.ba.xEnd - M.ba.x0) * sp(t, 9.92, 0.85, 0.96);
+          cy = 520 + 14 * smooth((t - 8) / 4);
+        } else if (k === 5) {
+          cx = 960;
+          cy = 532 + 8 * smooth((t - 12) / 3);
+        }
+        return { S, cx, cy, oy };
+      }
+      const toScreen = (c, x, y) => [W / 2 + (x - c.cx) * c.S, H / 2 + (y - c.cy) * c.S + c.oy];
+      function applyCam(o, c) {
+        o.w.style.transform = `matrix(${c.S.toFixed(6)},0,0,${c.S.toFixed(6)},${(W / 2 - c.cx * c.S).toFixed(3)},${(H / 2 - c.cy * c.S).toFixed(3)})`;
+        // A room that slides in moves as a whole, its colour included.
+        o.clip.style.transform = c.oy ? `translateY(${c.oy.toFixed(3)}px)` : "none";
+      }
+      /** The hook's type as it recedes: scaled about (1200, 560) and lifted. */
+      function hookMap(t, x, y) {
+        const r = recede(t),
+          s = 1 - 0.06 * r;
+        return [1200 + (x - 1200) * s, 560 + (y - 560) * s - 60 * r];
+      }
+
+      /* ------------------------------------------------------------------------------------------
+   The before/after drag, in world 4 px: press, a small wind-up, a creep, then the whip that
+   crosses the key word exactly on the biggest beat (solved for at load).
+   ------------------------------------------------------------------------------------------ */
+      function xdivWith(t, ts) {
+        const { x0, xEnd } = M.ba;
+        const x = x0 + 14 * sp(t, PRESS, 2.0, 0.9) - 20 * smooth((t - 9.45) / 0.5);
+        const xa = x0 + 14 - 20;
+        return x - (xa - xEnd) * sp(t, ts, 2.0, 0.8);
+      }
+      const xdiv = (t) => xdivWith(t, M.ba.ts);
+
+      /* ------------------------------------------------------------------------------------------
+   The square. One pure function of time returns every primitive it is made of, in screen px.
+   ------------------------------------------------------------------------------------------ */
+      const R = (cx, cy, w, h, ang = 0, rx = 0) => ({ cx, cy, w, h, ang, rx });
+      const C45 = Math.SQRT1_2;
+
+      function strikeAt(t) {
+        const c0 = cam(0, t),
+          S = c0.S;
+        const a = hookMap(t, M.strike.x0, M.strike.y),
+          b = hookMap(t, M.strike.x1, M.strike.y);
+        const s0 = toScreen(c0, a[0], a[1]),
+          s1 = toScreen(c0, b[0], b[1]);
+        const side = NODE_SIDE * S;
+        const g = sp(t, 1.6, 2.6, 0.8),
+          gh = sp(t, 1.6, 3.4, 0.86);
+        const len = lerp(side, s1[0] - s0[0], g),
+          hh = lerp(side, M.strike.h * S, gh);
+        return { x: s0[0] + len / 2, y: s0[1], len, hh, s0 };
+      }
+      function plusAt(t) {
+        // The + waits at its final place while the Studio room slides in underneath it.
+        const c1 = { ...cam(1, t), oy: 0 };
+        const p = toScreen(c1, M.plus.x, M.plus.y);
+        const q = sp(t, 3.84, 3.0, 0.9); // anticipation before the leap
+        const s = 1 - 0.1 * q;
+        return {
+          x: p[0],
+          y: p[1],
+          arm: PLUS.arm * c1.S * s,
+          th: PLUS.thick * c1.S * s,
+          rot: 10 * q,
+        };
+      }
+      function buttonAt(t) {
+        const c2 = cam(2, t);
+        const b = toScreen(c2, LB.btn.x, LB.btn.y);
+        let p = 1;
+        for (const tc of LB_CLICKS) p -= 0.09 * bump(t, tc);
+        return { x: b[0], y: b[1], k: c2.S * p };
+      }
+      function chevronArms(cx, cy, k) {
+        const armL = 15 * k,
+          armT = 2.7 * k,
+          tip = [cx + 5 * k, cy];
+        return {
+          armL,
+          armT,
+          up: [tip[0] - (armL / 2) * C45, tip[1] - (armL / 2) * C45],
+          lo: [tip[0] - (armL / 2) * C45, tip[1] + (armL / 2) * C45],
+        };
+      }
+      /** The services dimension line: follows the hovered row with a spring. World 3 px. */
+      function svDockY(t) {
+        let y = M.svDock[1];
+        for (let i = 1; i < SV_HOVER.length; i++)
+          y += (M.svDock[i + 1] - M.svDock[i]) * sp(t, SV_HOVER[i] - 0.06, 3.0, 0.82);
+        return y;
+      }
+      const SV_DOCK_X = SV_TX + 10 - 26;
+      function lineDockAt(t) {
+        const c3 = cam(3, t);
+        const d = toScreen(c3, SV_DOCK_X, svDockY(t));
+        const q = sp(t, 7.82, 3.0, 0.9) - 0.3 * sp(t, 8.0, 3, 0.9);
+        return { x: d[0], y: d[1], w: 30 * c3.S * (1 + 0.45 * q), h: 4 * c3.S };
+      }
+      /**
+       * Travel of the square from the lightbox button to the services row. The services room is
+       * revealed behind it: the seam rides the square's trailing edge, then lets go as the square
+       * settles and carries on to the left edge with its own momentum.
+       */
+      const whipU = (t) => sp(t, 6.07, 1.9, 0.9);
+      function whipX(t) {
+        const b = buttonAt(t),
+          d = lineDockAt(t);
+        return lerp(b.x, d.x, whipU(t));
+      }
+      function seamX(t) {
+        const d = lineDockAt(t);
+        const ride = lerp(W + 30, whipX(t) + 6, smooth((t - 6.07) / 0.09));
+        return ride - (d.x + 260) * smooth((t - 6.2) / 0.26);
+      }
+
+      function knobGeo(t) {
+        const c4 = cam(4, t),
+          k = c4.S,
+          xd = xdiv(t);
+        const top = toScreen(c4, xd, M.ba.top),
+          bot = toScreen(c4, xd, M.ba.bottom),
+          knob = toScreen(c4, xd, M.ba.knobY);
+        return { k, x: knob[0], y: knob[1], top: top[1], bot: bot[1] };
+      }
+      function logoAt(t) {
+        const c5 = cam(5, t);
+        const p = toScreen(c5, M.logoSq.x + M.logoSq.w / 2, M.logoSq.y + M.logoSq.h / 2);
+        const s = 1 + 0.05 * bump(t, 12.42, 0.04);
+        return { x: p[0], y: p[1], w: M.logoSq.w * c5.S * s, h: M.logoSq.h * c5.S * s };
+      }
+
+      function objState(t) {
+        const st = {
+          a: null,
+          b: null,
+          ring: null,
+          disc: null,
+          chev: null,
+          dot: null,
+          mode: "square",
+          shadow: false,
+          c: [0, 0],
+        };
+        if (t < 1.97) {
+          // The column node at the plan's wall corner, then a leap onto "wrong" and the strike.
+          const c0 = cam(0, t),
+            r = recede(t);
+          const node = toScreen(c0, NODE_AT.x, NODE_AT.y - 30 * r);
+          const side = NODE_SIDE * c0.S * (0.55 + 0.45 * sp(t, 0, 2.2, 0.85));
+          const sq = sp(t, 1.34, 4, 0.9) - sp(t, 1.46, 5, 0.9);
+          if (t < 1.6) {
+            const s = strikeAt(t);
+            const land = [s.s0[0] + side / 2, s.s0[1]];
+            const u = expoInOut(prog(t, 1.46, 0.14));
+            const ctrl = [(node[0] + land[0]) / 2, Math.min(node[1], land[1]) - 70];
+            const x = bz(node[0], ctrl[0], land[0], u),
+              y = bz(node[1], ctrl[1], land[1], u);
+            st.a = R(x, y, side * (1 + 0.22 * sq), side * (1 - 0.22 * sq));
+            st.c = [x, y];
+          } else {
+            // Growing in place from its left end: no travel, so no smear.
+            const s = strikeAt(t);
+            st.a = R(s.x, s.y, s.len, s.hh);
+            st.c = [s.s0[0], s.y];
+            st.mode = "none";
+          }
+          return st;
+        }
+        if (t < 4.0) {
+          // The strike flies over to the Studio room and becomes the "+" of 20+.
+          const s = strikeAt(t),
+            p = plusAt(t);
+          const u = sp(t, 1.97, 2.0, 0.86),
+            g = sp(t, 1.99, 2.2, 0.85);
+          const x = lerp(s.x, p.x, u),
+            y = lerp(s.y, p.y, u);
+          st.a = R(x, y, lerp(s.len, p.arm, g), lerp(s.hh, p.th, g), p.rot);
+          const v = sp(t, 2.16, 2.6, 0.8);
+          if (v > 0.002) st.b = R(x, y, p.arm * v, p.th, 90 + p.rot);
+          st.c = [x, y];
+          st.mode = "line";
+          return st;
+        }
+        if (t < 6.0) {
+          // The + leaps to the lightbox and folds into the next chevron; a ring draws around it.
+          const p = plusAt(t),
+            b = buttonAt(t);
+          const u = expoInOut(prog(t, 4.0, 0.24));
+          const ctrl = [lerp(p.x, b.x, 0.55), Math.min(p.y, b.y) - 120];
+          const x = bz(p.x, ctrl[0], b.x, u),
+            y = bz(p.y, ctrl[1], b.y, u);
+          const m = sp(t, 4.03, 2.3, 0.85);
+          const ch = chevronArms(x, y, b.k);
+          st.a = R(
+            lerp(x, ch.up[0], m),
+            lerp(y, ch.up[1], m),
+            lerp(p.arm, ch.armL, m),
+            lerp(p.th, ch.armT, m),
+            lerp(p.rot, 45, m),
+            lerp(0, ch.armT / 2, m)
+          );
+          st.b = R(
+            lerp(x, ch.lo[0], m),
+            lerp(y, ch.lo[1], m),
+            lerp(p.arm, ch.armL, m),
+            lerp(p.th, ch.armT, m),
+            lerp(90 + p.rot, 135, m),
+            lerp(0, ch.armT / 2, m)
+          );
+          const sweep = expoOut(prog(t, 4.14, 0.34));
+          if (sweep > 0) st.ring = { cx: x, cy: y, r: 30 * b.k, sw: 2.6 * b.k, sweep };
+          st.c = [x, y];
+          return st;
+        }
+        if (t < 8.0) {
+          // Folds back into the square, whips left pulling the services room in, docks as the dash.
+          const b = buttonAt(t),
+            d = lineDockAt(t);
+          const ch = chevronArms(b.x, b.y, b.k);
+          const m = sp(t, 6.0, 4.2, 0.9);
+          const sq = 16 * b.k;
+          const u = whipU(t);
+          const ox = lerp(b.x, d.x, u) - b.x,
+            oy = lerp(b.y, d.y, sp(t, 6.08, 1.7, 0.92)) - b.y;
+          const s = sp(t, 6.3, 3.2, 0.85);
+          const w = lerp(sq, d.w, s),
+            hh = lerp(sq, d.h, s);
+          const ax = lerp(ch.up[0], b.x, m) + ox,
+            ay = lerp(ch.up[1], b.y, m) + oy;
+          const bx = lerp(ch.lo[0], b.x, m) + ox,
+            by = lerp(ch.lo[1], b.y, m) + oy;
+          st.a = R(
+            ax,
+            ay,
+            lerp(ch.armL, w, m),
+            lerp(ch.armT, hh, m),
+            lerp(45, 0, m),
+            lerp(ch.armT / 2, 0.6, m)
+          );
+          st.b = R(
+            bx,
+            by,
+            lerp(ch.armL, w, m),
+            lerp(ch.armT, hh, m),
+            lerp(135, 180, m),
+            lerp(ch.armT / 2, 0.6, m)
+          );
+          const sweep = 1 - smooth(prog(t, 5.98, 0.14));
+          if (sweep > 0) st.ring = { cx: b.x, cy: b.y, r: 30 * b.k, sw: 2.6 * b.k, sweep };
+          st.c = [(ax + bx) / 2, (ay + by) / 2];
+          return st;
+        }
+        if (t < 11.0) {
+          // The dash turns upright where it stands, crosses to the right as a rising line and
+          // becomes the divider; the knob then grows on it.
+          const d = lineDockAt(t),
+            kg = knobGeo(t);
+          const rot = 90 * sp(t, 8.0, 3.2, 0.85);
+          const u = expoInOut(prog(t, 8.05, 0.17));
+          const midY = (kg.top + kg.bot) / 2;
+          const x = lerp(d.x, kg.x, u),
+            y = lerp(d.y, midY, sp(t, 8.06, 2.4, 0.9));
+          const len = lerp(d.w, kg.bot - kg.top, sp(t, 8.1, 2.0, 0.88));
+          const th = lerp(d.h, 4 * kg.k, sp(t, 8.1, 3, 0.9));
+          st.a = R(x, y, len, th, rot);
+          const press = 1 + 0.06 * (sp(t, PRESS, 4, 0.8) - sp(t, RELEASE, 3, 0.8));
+          const hover = sp(t, 8.84, 3, 0.9) - sp(t, 10.62, 3, 0.9);
+          const kr = 34 * kg.k * press;
+          const discR = kr * sp(t, 8.5, 2.6, 0.8);
+          const sweep = expoOut(prog(t, 8.5, 0.32));
+          if (sweep > 0) {
+            st.disc = { cx: kg.x, cy: kg.y, r: discR };
+            st.ring = { cx: kg.x, cy: kg.y, r: kr, sw: 2.6 * kg.k * (1 + 0.35 * hover), sweep };
+            st.shadow = true;
+          }
+          const chv = sp(t, 8.62, 3, 0.8);
+          if (chv > 0.002)
+            st.chev = {
+              cx: kg.x,
+              cy: kg.y,
+              s: 22 * kg.k * press * chv,
+              gap: 9 * kg.k * press,
+              sw: 2.1,
+            };
+          const dr = 4.5 * kg.k * sp(t, 8.38, 3, 0.8);
+          if (dr > 0.05) st.dot = { cx: x, cy: kg.top + 18 * kg.k, r: dr };
+          st.c = [x, y];
+          st.mode = "line";
+          return st;
+        }
+        // The knob gathers itself back into the square, which crosses to the centre and locks.
+        const kg = knobGeo(t);
+        const kr = 34 * kg.k;
+        const ch = 1 - smooth(prog(t, 11.0, 0.22));
+        if (ch > 0.002)
+          st.chev = { cx: kg.x, cy: kg.y, s: 22 * kg.k * ch, gap: 9 * kg.k * ch, sw: 2.1 };
+        const ds = smooth(prog(t, 11.02, 0.26));
+        const dr = 4.5 * kg.k * (1 - smooth(prog(t, 11.2, 0.1)));
+        if (dr > 0.05) st.dot = { cx: kg.x, cy: lerp(kg.top + 18 * kg.k, kg.y, ds), r: dr };
+        const rr = expoInOut(prog(t, 11.15, 0.34));
+        const top = lerp(kg.top, kg.y, rr),
+          bot = lerp(kg.bot, kg.y, rr);
+        if (bot - top > 0.5) st.a = R(kg.x, (top + bot) / 2, bot - top, 4 * kg.k, 90);
+        const fill = smooth(prog(t, 11.36, 0.16));
+        const L = logoAt(t);
+        const u = expoInOut(prog(t, 11.6, 0.38));
+        const cx = lerp(kg.x, L.x, u),
+          cy = lerp(kg.y, L.y, u);
+        const shape = smooth(prog(t, 11.5, 0.3));
+        const bw = lerp(2 * kr, L.w, shape),
+          bh = lerp(2 * kr, L.h, shape);
+        if (fill > 0) st.b = R(cx, cy, bw, bh, 0, lerp(kr, 0.5, shape));
+        if (fill < 1) {
+          st.disc = { cx, cy, r: kr * (1 - fill) };
+          st.ring = { cx, cy, r: kr, sw: 2.6 * kg.k, sweep: 1 };
+          st.shadow = fill < 0.6;
+        }
+        st.c = [cx, cy];
+        st.mode = u > 0 && u < 1 ? "square" : "none";
+        return st;
+      }
+      const objCenter = (t) => objState(t).c;
+
+      /* ------------------------------------------------------------------------------------------
+   The cursor. Each move springs from wherever the previous move had it, so the path is one
+   continuous pure function of time. It lives in the recorded screen, so it scales with it.
+   ------------------------------------------------------------------------------------------ */
+      const OFF = [2010, 1190];
+      function cursorPos(t) {
+        const btn = () => {
+          const c = cam(2, t);
+          return toScreen(c, LB.btn.x + 7, LB.btn.y + 9);
+        };
+        const row = (i) => {
+          const c = cam(3, t);
+          return toScreen(c, M.svHoverPt[i][0], M.svHoverPt[i][1]);
+        };
+        const knob = () => {
+          const c = cam(4, t);
+          return toScreen(c, xdiv(t) + 5, M.ba.knobY + 6);
+        };
+        const cta = () => {
+          const c = cam(5, t);
+          return toScreen(c, M.cta.hx, M.cta.hy);
+        };
+        const moves = [
+          [4.12, btn, 1.9, 0.92],
+          [5.76, () => row(1), 1.45, 0.92],
+          [6.3, () => row(2), 2.6, 0.9],
+          [6.8, () => row(3), 2.6, 0.9],
+          [7.3, () => row(4), 2.6, 0.9],
+          [8.16, knob, 1.35, 0.92],
+          [10.64, () => OFF, 1.2, 0.95],
+          [13.56, cta, 1.4, 0.92],
+        ];
+        let p = OFF;
+        for (const [t0, target, f, z] of moves) {
+          if (t <= t0) break;
+          const q = target();
+          const k = sp(t, t0, f, z);
+          p = [lerp(p[0], q[0], k), lerp(p[1], q[1], k)];
+        }
+        return p;
+      }
+      function cursorState(t) {
+        const [x, y] = cursorPos(t);
+        let kind = "arrow";
+        if (t >= 8.64 && t < 10.75) kind = "ew";
+        if (t >= 14.02) kind = "hand";
+        let press = 0;
+        for (const tc of LB_CLICKS) press += bump(t, tc);
+        press += sp(t, PRESS, 9, 1) - sp(t, RELEASE, 3.4, 0.74);
+        press += bump(t, CTA_CLICK);
+        let k = 1;
+        if (t >= 4 && t < 6) k = cam(2, t).S;
+        else if (t >= 6 && t < 8.16) k = cam(3, t).S;
+        else if (t >= 8.16 && t < 12) k = cam(4, t).S;
+        else if (t >= 12) k = cam(5, t).S;
+        return { x, y, kind, press, k };
+      }
+
+      /* ------------------------------------------------------------------------------------------
+   seek(t): every style on the page, from t alone.
+   ------------------------------------------------------------------------------------------ */
+      function seekWorld0(t) {
+        const on = t < 2.6;
+        show(W0, on);
+        if (!on) return;
+        const c = cam(0, t);
+        applyCam(W0, c);
+        const r = recede(t);
+        planG.setAttribute(
+          "transform",
+          `translate(${PLAN_OX} ${PLAN_OY - 30 * r}) scale(${PLAN_K})`
+        );
+        const wc = 920 * sp(t, -0.08, 0.9, 0.95),
+          hc = 980 * sp(t, -0.05, 0.85, 0.95);
+        setA(sheetClipRect, { x: 624 - wc, y: 321.6, width: wc, height: hc });
+        for (const pp of planPaths) {
+          const k = expoOut(prog(t, pp.t0, pp.dur));
+          pp.p.setAttribute("stroke-dasharray", `${pp.len} ${pp.len}`);
+          pp.p.setAttribute("stroke-dashoffset", (pp.len * (1 - k)).toFixed(2));
+        }
+        hookG.style.transform = `translateY(${(-60 * r).toFixed(2)}px) scale(${(1 - 0.06 * r).toFixed(5)})`;
+        const words = [...hookL1.words, ...hookL2.words];
+        words.forEach((w, i) => rise(w.el, sp(t, HOOK_RISE[i], 2.3, 0.84)));
+        // Letters dim as the strike runs over them.
+        const g = sp(t, 1.6, 2.6, 0.8);
+        const reach = t < 1.6 ? -1e9 : M.strike.x0 + lerp(NODE_SIDE, M.strike.x1 - M.strike.x0, g);
+        hookL2.words[0].letters.forEach((l, i) => {
+          const k = i < 5 ? smooth((reach - M.strike.letters[i] + 24) / 48) : 0;
+          l.style.color = inkA(1 - 0.56 * k);
+        });
+      }
+
+      function seekWorld1(t) {
+        const on = t >= 1.95 && t < 4.6;
+        show(W1, on);
+        if (!on) return;
+        const c = cam(1, t);
+        applyCam(W1, c);
+        // The leading edge of the sliding room softens with its speed, like the rest of the motion.
+        if (c.oy > 0.5)
+          maskRect(W1.clip, W, H, -10, 0, W + 10, H + 10, featherFor(H * deriv(recede, t)));
+        else maskRect(W1.clip, W, H, -10, -10, W + 10, H + 10);
+        numL.words.forEach((w, i) => rise(w.el, sp(t, 2.5 + i * 0.06, 2.1, 0.84)));
+        labL1.words.forEach((w, i) => rise(w.el, sp(t, 3.0 + i * 0.045, 2.3, 0.85)));
+        labL2.words.forEach((w, i) => rise(w.el, sp(t, 3.5 + i * 0.045, 2.3, 0.85)));
+      }
+
+      function seekWorld2(t) {
+        const on = t > 4.18 && t < 6.6;
+        show(W2, on);
+        if (!on) return;
+        const c = cam(2, t);
+        applyCam(W2, c);
+        // The viewer grows out of the next button, past all four corners.
+        const iris = (tt) => sp(tt, 4.18, 1.25, 0.97);
+        const b = buttonAt(t);
+        const hw = lerp(30 * c.S, 2300, iris(t)),
+          hh = lerp(30 * c.S, 1400, iris(t));
+        maskRect(
+          W2.clip,
+          W,
+          H,
+          b.x - hw,
+          b.y - hh,
+          b.x + hw,
+          b.y + hh,
+          featherFor(2270 * deriv(iris, t))
+        );
+        // Photographs step on each click: the next one wipes in from the right, travelling left.
+        const P = lbFrame;
+        P.layers.forEach((L, i) => {
+          const tc = i === 0 ? null : LB_CLICKS[i - 1];
+          const nextAt = LB_CLICKS[i];
+          const out = nextAt ? sp(t, nextAt + 0.02, 2.2, 0.92) : 0;
+          if (tc === null) {
+            maskRect(L.layer, P.w, P.h, -10, -10, P.w + 10, P.h + 10);
+            const settle = sp(t, 4.16, 1.1, 0.95);
+            L.img.style.transform = `translateX(${(-50 * out).toFixed(2)}px) scale(${(1.05 - 0.05 * settle).toFixed(5)})`;
+            L.layer.style.display = out > 0.999 ? "none" : "block";
+            return;
+          }
+          const e = (tt) => sp(tt, tc + 0.02, 2.2, 0.92);
+          const k = e(t);
+          L.layer.style.display = k <= 0 || out > 0.999 ? "none" : "block";
+          const edge = P.w * (1 - k);
+          maskRect(L.layer, P.w, P.h, edge, -10, P.w + 10, P.h + 10, featherFor(P.w * deriv(e, t)));
+          L.img.style.transform = `translateX(${(70 * (1 - k) - 50 * out).toFixed(2)}px)`;
+        });
+        // Caption and counter roll over: the old one leaves before the new one arrives.
+        lbCaps.forEach((L, i) => {
+          const tIn = i === 0 ? -1 : LB_CLICKS[i - 1] + 0.07,
+            tOut = LB_CLICKS[i];
+          const span = L.words[0].el;
+          if (tOut !== undefined && t >= tOut) leave(span, sp(t, tOut, 2.8, 0.9));
+          else rise(span, i === 0 ? 1 : sp(t, tIn, 2.6, 0.86));
+        });
+        lbDigits.forEach((L, i) => {
+          const tIn = i === 0 ? -1 : LB_CLICKS[i - 1] + 0.05,
+            tOut = LB_CLICKS[i];
+          const span = L.words[0].el;
+          if (tOut !== undefined && t >= tOut) leave(span, sp(t, tOut, 3.0, 0.9));
+          else rise(span, i === 0 ? 1 : sp(t, tIn, 2.8, 0.86));
+        });
+      }
+
+      function seekWorld3(t) {
+        const on = t >= 6.0 && t < 8.75;
+        show(W3, on);
+        if (!on) return;
+        const c = cam(3, t);
+        applyCam(W3, c);
+        const sx = seamX(t);
+        maskRect(W3.clip, W, H, sx, -10, W + 10, H + 10, featherFor(deriv(seamX, t)));
+        // The index arrives furnished: the seam is its mask. Only the heading rises, after the seam.
+        svRule.style.transform = `scaleX(${sp(t, 6.3, 2.0, 0.9).toFixed(4)})`;
+        svHead.words.forEach((w, i) => rise(w.el, sp(t, 6.3 + i * 0.045, 2.3, 0.85)));
+        // Hover states: the active title darkens and steps right; the photograph wipes up.
+        const hoverRow = [1, 2, 3, 4];
+        svTitles.forEach((L, i) => {
+          const j = hoverRow.indexOf(i);
+          let act = 0;
+          if (j >= 0) {
+            const t0 = SV_HOVER[j] - 0.06,
+              t1 = SV_HOVER[j + 1] !== undefined ? SV_HOVER[j + 1] - 0.06 : 99;
+            act = sp(t, t0, 3.2, 0.85) - sp(t, t1, 3.2, 0.85);
+          }
+          L.el.style.color = inkA(0.38 + 0.62 * clamp(act, 0, 1.05));
+          L.el.style.transform = `translateX(${(10 * act).toFixed(2)}px)`;
+        });
+        const P = svFrame;
+        P.layers.forEach((L, i) => {
+          const e = (tt) => sp(tt, SV_HOVER[i] - 0.04, 2.0, 0.92);
+          const k = e(t);
+          L.layer.style.display = k <= 0 ? "none" : "block";
+          maskRect(
+            L.layer,
+            P.w,
+            P.h,
+            -10,
+            P.h * (1 - k),
+            P.w + 10,
+            P.h + 10,
+            featherFor(P.h * deriv(e, t))
+          );
+          L.img.style.transform = `scale(${(1.06 - 0.06 * sp(t, SV_HOVER[i] - 0.04, 1.3, 0.95)).toFixed(5)})`;
+        });
+      }
+
+      function seekWorld4(t) {
+        const on = t >= 8.1 && t < 12.6;
+        show(W4, on);
+        if (!on) return;
+        const c = cam(4, t);
+        applyCam(W4, c);
+        // The room splits open from the divider line.
+        const band = (tt) => sp(tt, 8.18, 1.25, 0.97);
+        const x0 = toScreen(c, M.ba.x0, 0)[0];
+        const half = 2400 * band(t);
+        maskRect(
+          W4.clip,
+          W,
+          H,
+          x0 - half,
+          -10,
+          x0 + half,
+          H + 10,
+          featherFor(2400 * deriv(band, t))
+        );
+        const settle = sp(t, 8.18, 1.1, 0.95);
+        baBefore.img.style.transform = `scale(${(1.035 - 0.035 * settle).toFixed(5)})`;
+        baAfter.img.style.transform = `scale(${(1.035 - 0.035 * settle).toFixed(5)})`;
+        // As the divider leaves, the after takes the last sliver of the frame with it.
+        const seamAt = (tt) => lerp(xdiv(tt), BA.x - 12, expoInOut(prog(tt, 11.15, 0.34)));
+        const xd = seamAt(t),
+          f = featherFor(deriv(seamAt, t) * c.S);
+        maskRect(baAfter.layer, BA.w, BA.h, xd - BA.x, -10, BA.w + 10, BA.h + 10, f);
+        maskRect(baWrongBox, W, H, -10, -10, xd, H + 10, f);
+        maskRect(baRightBox, W, H, xd, -10, W + 10, H + 10, f);
+      }
+
+      function seekWorld5(t) {
+        const on = t > 12.0;
+        show(W5, on);
+        if (!on) return;
+        const c = cam(5, t);
+        applyCam(W5, c);
+        const L = logoAt(t);
+        const iris = (tt) => sp(tt, 12.0, 1.25, 0.97);
+        const hw = lerp(L.w / 2, 2300, iris(t)),
+          hh = lerp(L.h / 2, 1400, iris(t));
+        maskRect(
+          W5.clip,
+          W,
+          H,
+          L.x - hw,
+          L.y - hh,
+          L.x + hw,
+          L.y + hh,
+          featherFor(2280 * deriv(iris, t))
+        );
+        // The brackets unfold out of the square and settle into the mark.
+        const grow = (el, k) => {
+          const d = 80 * k;
+          setA(el, { x: SQ.x - d, y: SQ.y - d, width: SQ.w + 2 * d, height: SQ.h + 2 * d });
+        };
+        grow(tealClipR, sp(t, 12.06, 1.6, 0.94));
+        grow(grayClipR, sp(t, 12.13, 1.6, 0.94));
+        const ts = sp(t, 12.06, 2.1, 0.8),
+          gs = sp(t, 12.13, 2.1, 0.8);
+        tealP.setAttribute("transform", `translate(${(-9 * (1 - ts)).toFixed(3)} 0)`);
+        grayP.setAttribute(
+          "transform",
+          `translate(${(9 * (1 - gs)).toFixed(3)} ${(4 * (1 - gs)).toFixed(3)})`
+        );
+        // Wordmark wipe, then the hairline, the way in and the contact line.
+        const e = expoInOut(prog(t, 12.5, 0.62));
+        maskRect(
+          wmBox,
+          WM.w + 4,
+          WM.h + 2,
+          -10,
+          -10,
+          (WM.w + 4) * e,
+          WM.h + 12,
+          featherFor(e > 0 && e < 1 ? 900 : 0)
+        );
+        wmImg.style.transform = `translateY(${(8 * (1 - sp(t, 12.5, 1.6, 0.9))).toFixed(2)}px)`;
+        endRule.style.transform = `scaleX(${sp(t, 13.0, 1.6, 0.95).toFixed(4)})`;
+        const rk = sp(t, 13.04, 2.0, 0.86);
+        const press = bump(t, CTA_CLICK, 0.05);
+        ctaPill.style.transform = `translateY(${((1 - rk) * (CTA.h + 6)).toFixed(2)}px) scale(${(1 - 0.02 * press).toFixed(5)})`;
+        const hover = sp(t, 14.02, 3, 0.85);
+        ctaBorder.style.borderColor = inkA(0.6 + 0.4 * hover);
+        [ctaInk, ctaOn].forEach((cc) => {
+          cc.arrow.style.transform = `translateX(${(4 * hover).toFixed(2)}px)`;
+        });
+        const fr = 460 * sp(t, CTA_CLICK, 1.5, 0.92);
+        ctaFill.style.clipPath = `circle(${fr.toFixed(2)}px at ${M.cta.clickX.toFixed(1)}px ${M.cta.clickY.toFixed(1)}px)`;
+        rise(contactL.words[0].el, sp(t, 13.5, 2.3, 0.86));
+      }
+
+      function drawObject(t) {
+        const st = objState(t);
+        const put = (el, r) => {
+          if (!r || r.w < 0.05 || r.h < 0.05) {
+            el.setAttribute("display", "none");
+            return;
+          }
+          el.setAttribute("display", "inline");
+          setA(el, {
+            x: (-r.w / 2).toFixed(3),
+            y: (-r.h / 2).toFixed(3),
+            width: r.w.toFixed(3),
+            height: r.h.toFixed(3),
+            rx: Math.min(r.rx, r.w / 2, r.h / 2).toFixed(3),
+            transform: `translate(${r.cx.toFixed(3)} ${r.cy.toFixed(3)}) rotate(${r.ang.toFixed(3)})`,
+          });
+        };
+        put(rA, st.a);
+        put(rB, st.b);
+        if (st.disc && st.disc.r > 0.05) {
+          disc.setAttribute("display", "inline");
+          setA(disc, { cx: st.disc.cx, cy: st.disc.cy, r: st.disc.r });
+        } else disc.setAttribute("display", "none");
+        if (st.ring && st.ring.sweep > 0) {
+          ring.setAttribute("display", "inline");
+          setA(ring, {
+            cx: st.ring.cx,
+            cy: st.ring.cy,
+            r: st.ring.r,
+            "stroke-width": st.ring.sw,
+            "stroke-dasharray": `${st.ring.sweep.toFixed(4)} 1`,
+            transform: `rotate(-90 ${st.ring.cx.toFixed(3)} ${st.ring.cy.toFixed(3)})`,
+          });
+        } else ring.setAttribute("display", "none");
+        if (st.chev && st.chev.s > 0.05) {
+          const { cx, cy, s, gap } = st.chev,
+            sc = s / 24;
+          [chevL, chevR].forEach((p, i) => {
+            p.setAttribute("display", "inline");
+            const ox = cx + (i === 0 ? -gap : gap) - s / 2,
+              oy = cy - s / 2;
+            setA(p, {
+              transform: `translate(${ox.toFixed(3)} ${oy.toFixed(3)}) scale(${sc.toFixed(5)})`,
+              "stroke-width": st.chev.sw.toFixed(3),
+            });
+          });
+        } else {
+          chevL.setAttribute("display", "none");
+          chevR.setAttribute("display", "none");
+        }
+        if (st.dot) {
+          dot.setAttribute("display", "inline");
+          setA(dot, { cx: st.dot.cx, cy: st.dot.cy, r: st.dot.r });
+        } else dot.setAttribute("display", "none");
+        knobG.setAttribute("filter", st.shadow ? "url(#knobShadow)" : "none");
+
+        // Smear frames: stretch along the direction of travel, keep the leading edge where it is,
+        // and blur only along that direction. Compact shapes keep their area; lines just trail.
+        const [vx, vy] = velocity(objCenter, t);
+        const speed = Math.min(14000, Math.hypot(vx, vy));
+        const [cx, cy] = st.c;
+        if (st.mode === "none" || speed < 260) {
+          objOuter.removeAttribute("transform");
+          objInner.removeAttribute("transform");
+          objBlur.removeAttribute("filter");
+          return;
+        }
+        const th = Math.atan2(vy, vx),
+          deg = (th * 180) / Math.PI;
+        let ext = 4;
+        for (const r of [st.a, st.b]) {
+          if (!r) continue;
+          const a = (r.ang * Math.PI) / 180 - th;
+          ext = Math.max(ext, Math.abs(r.w * Math.cos(a)) + Math.abs(r.h * Math.sin(a)));
+        }
+        if (st.ring) ext = Math.max(ext, 2 * st.ring.r);
+        // The trail is the distance covered in a short exposure, laid out behind the leading edge.
+        const trail = clamp((speed - 260) * 0.012, 0, 220);
+        const stretch = Math.min(3.2, (ext + trail) / ext);
+        const across = st.mode === "square" ? 1 / Math.sqrt(stretch) : 1;
+        const back = ((stretch - 1) * ext) / 2;
+        const bxp = cx - Math.cos(th) * back,
+          byp = cy - Math.sin(th) * back;
+        objOuter.setAttribute(
+          "transform",
+          `translate(${bxp.toFixed(3)} ${byp.toFixed(3)}) rotate(${deg.toFixed(3)})`
+        );
+        objInner.setAttribute(
+          "transform",
+          `scale(${stretch.toFixed(5)} ${across.toFixed(5)}) rotate(${(-deg).toFixed(3)}) translate(${(-cx).toFixed(3)} ${(-cy).toFixed(3)})`
+        );
+        const sd = clamp(speed / (st.mode === "line" ? 520 : 330), 0, st.mode === "line" ? 16 : 30);
+        const reach = 1200 + ext * stretch + 4 * sd;
+        setA(smearF, { x: -reach, y: -reach, width: 2 * reach, height: 2 * reach });
+        smearBlur.setAttribute("stdDeviation", `${sd.toFixed(2)} 0`);
+        objBlur.setAttribute("filter", "url(#smear)");
+      }
+
+      function drawCursor(t) {
+        const c = cursorState(t);
+        curArrow.setAttribute("display", c.kind === "arrow" ? "inline" : "none");
+        curHand.setAttribute("display", c.kind === "hand" ? "inline" : "none");
+        curEW.setAttribute("display", c.kind === "ew" ? "inline" : "none");
+        const s = 1.5 * c.k * (1 - 0.11 * clamp(c.press, -0.2, 1));
+        const [vx, vy] = velocity((tt) => cursorPos(tt), t);
+        const speed = Math.hypot(vx, vy);
+        if (speed > 320) {
+          const deg = (Math.atan2(vy, vx) * 180) / Math.PI,
+            sd = clamp(speed / 340, 0, 26);
+          curOuter.setAttribute(
+            "transform",
+            `translate(${c.x.toFixed(2)} ${c.y.toFixed(2)}) rotate(${deg.toFixed(2)})`
+          );
+          curBlurG.setAttribute("filter", "url(#curBlur)");
+          setA(curBlurF, { x: -200, y: -200, width: 400, height: 400 });
+          curBlur.setAttribute("stdDeviation", `${sd.toFixed(2)} 0`);
+          curInner.setAttribute("transform", `rotate(${(-deg).toFixed(2)}) scale(${s.toFixed(4)})`);
+        } else {
+          curOuter.setAttribute("transform", `translate(${c.x.toFixed(2)} ${c.y.toFixed(2)})`);
+          curBlurG.removeAttribute("filter");
+          curInner.setAttribute("transform", `scale(${s.toFixed(4)})`);
+        }
+      }
+
+      function seek(t) {
+        t = clamp(t, 0, 15);
+        seekWorld0(t);
+        seekWorld1(t);
+        seekWorld2(t);
+        seekWorld3(t);
+        seekWorld4(t);
+        seekWorld5(t);
+        drawObject(t);
+        drawCursor(t);
+      }
+
+      /* ------------------------------------------------------------------------------------------
+   Layout, measured once fonts and photographs are in. Everything the square docks to comes
+   from here, so match cuts follow the real type and not hard-coded guesses.
+   ------------------------------------------------------------------------------------------ */
+      async function init() {
+        await document.fonts.load('600 100px "Cormorant Garamond"');
+        await document.fonts.load('500 100px "Cormorant Garamond"');
+        await document.fonts.ready;
+        await Promise.all(
+          imgs.map((i) =>
+            (i.complete
+              ? i.decode()
+              : new Promise((r) => {
+                  i.onload = r;
+                  i.onerror = r;
+                }).then(() => i.decode())
+            ).catch(() => {})
+          )
+        );
+        worlds.forEach((o) => show(o, true));
+        lines.forEach(placeLine);
+        planPaths.forEach((pp) => (pp.len = pp.p.getTotalLength()));
+
+        // Hook: where the strike runs, at the middle of the lowercase letters of "wrong".
+        const lw = hookL2.words[0].letters.map(rectOf);
+        const xh = ink("x", HOOK_SIZE).asc;
+        M.strike = {
+          x0: lw[0].x - 8,
+          x1: lw[4].x + lw[4].w + 4,
+          y: HOOK_B2 - xh * 0.5,
+          h: 12,
+          letters: lw.map((r) => r.x + r.w / 2),
+        };
+
+        // Studio figure: 20, the +, then the two-line label on the same baseline.
+        const numW = numL.el.offsetWidth,
+          labW = Math.max(labL1.el.offsetWidth, labL2.el.offsetWidth);
+        const gapPlus = 10,
+          gapLab = 44;
+        const x0 = Math.round(960 - (numW + gapPlus + PLUS.arm + gapLab + labW) / 2);
+        setX(numL, x0);
+        setX(labL1, x0 + numW + gapPlus + PLUS.arm + gapLab);
+        setX(labL2, x0 + numW + gapPlus + PLUS.arm + gapLab);
+        const digitTop = NUM_BASE - ink("20", NUM_SIZE).asc;
+        M.plus = { x: x0 + numW + gapPlus + PLUS.arm / 2, y: digitTop + PLUS.arm * 0.16 };
+
+        // Lightbox header and captions.
+        const labR = lbLabel.x + lbLabel.el.offsetWidth;
+        lbDigits.forEach((L) => setX(L, labR + 18));
+        setX(lbOf, labR + 18 + lbDigits[0].el.offsetWidth + 8);
+        lbCaps.forEach((L) => setX(L, Math.round(960 - L.el.offsetWidth / 2)));
+
+        // Services: the dash sits at the middle of the x-height, the cursor rests on the title.
+        const xh54 = ink("x", 54).asc;
+        M.svDock = SV_ROWS.map(([, b]) => b - xh54 * 0.5);
+        M.svHoverPt = svTitles.map((L, i) => [
+          SV_TX + 10 + Math.min(L.el.offsetWidth * 0.58, 320),
+          SV_ROWS[i][1] - xh54 * 0.6,
+        ]);
+
+        // Before and after: both sentences share one left edge so only the last word changes.
+        const sw = baWrong.el.offsetWidth;
+        const sx = Math.round(960 - sw / 2);
+        setX(baWrong, sx);
+        setX(baRight, sx);
+        const kw = rectOf(baWrong.words[3].el),
+          kr = rectOf(baRight.words[3].el);
+        Object.assign(tagBefore.style, { left: px(BA.x + 20), top: px(BA.y + 20) });
+        const tagAfterX = BA.x + BA.w - 20 - tagAfter.offsetWidth;
+        Object.assign(tagAfter.style, { left: px(tagAfterX), top: px(BA.y + 20) });
+        M.ba = {
+          // Starts clear of both the key word and the AFTER tag, even after the small wind-up.
+          x0: Math.min(tagAfterX - 30, Math.max(kw.x + kw.w, kr.x + kr.w) + 30),
+          xEnd: BA.x + BA.w * 0.06,
+          kwC: kw.x + kw.w * 0.5,
+          top: BA.y,
+          bottom: BA_BASE + BA_SIZE * 0.3,
+          knobY: BA.y + BA.h / 2,
+          ts: 9.93,
+        };
+        // Solve the whip start so the divider is over the middle of the key word at exactly 10.0 s.
+        let lo = 9.5,
+          hi = 10.0;
+        for (let i = 0; i < 60; i++) {
+          const mid = (lo + hi) / 2;
+          if (xdivWith(10.0, mid) > M.ba.kwC) hi = mid;
+          else lo = mid;
+        }
+        M.ba.ts = (lo + hi) / 2;
+
+        // End card: mark, wordmark, hairline, the way in and the contact line, centred as a block.
+        const pillW = ctaInk.row.offsetWidth;
+        const gapWM = 30,
+          gapRule = 30,
+          gapCta = 40,
+          gapContact = 64;
+        const blockH = MARK.h + gapWM + WM.h + gapRule + gapCta + CTA.h + gapContact;
+        const Y0 = Math.round(540 - blockH / 2 - 6);
+        Object.assign(markSvg.style, { left: px(960 - MARK.w / 2), top: px(Y0) });
+        M.logoSq = {
+          x: 960 - MARK.w / 2 + SQ.x * MARK.k,
+          y: Y0 + SQ.y * MARK.k,
+          w: SQ.w * MARK.k,
+          h: SQ.h * MARK.k,
+        };
+        const wmY = Y0 + MARK.h + gapWM;
+        Object.assign(wmBox.style, { left: px(960 - WM.w / 2), top: px(wmY) });
+        const ruleY = wmY + WM.h + gapRule;
+        Object.assign(endRule.style, { left: px(960 - 76), top: px(ruleY) });
+        const ctaY = ruleY + gapCta;
+        Object.assign(ctaMask.style, {
+          left: px(960 - pillW / 2),
+          top: px(ctaY - 2),
+          width: px(pillW),
+          height: px(CTA.h + 4),
+        });
+        Object.assign(ctaPill.style, { width: px(pillW), top: "2px" });
+        contactL.o.baseline = ctaY + CTA.h + gapContact;
+        placeLine(contactL);
+        setX(contactL, Math.round(960 - contactL.el.offsetWidth / 2));
+        const textR = rectOf(ctaInk.text),
+          pillR = rectOf(ctaPill);
+        M.cta = {
+          hx: textR.x + textR.w * 0.72,
+          hy: textR.y + textR.h * 0.62,
+          clickX: textR.x + textR.w * 0.72 - pillR.x,
+          clickY: textR.y + textR.h * 0.62 - pillR.y,
+        };
+
+        worlds.forEach((o) => show(o, false));
+        window.__layout = M;
+        window.__ready = true;
+      }
+
+      /* ------------------------------------------------------------------------------------------
+   Soundtrack, rendered offline: 120 BPM, a kick on every beat, a hit on every scene change,
+   electric-piano chords that move from D minor (wrong) to F major on the biggest beat (right).
+   ------------------------------------------------------------------------------------------ */
+      async function buildAudio() {
+        const SR = 48000,
+          DUR = 15;
+        const ctx = new OfflineAudioContext(2, SR * DUR, SR);
+        // Deterministic noise so every render is identical.
+        let seed = 7;
+        const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+        const noiseBuf = ctx.createBuffer(2, SR * 4, SR);
+        for (let ch = 0; ch < 2; ch++) {
+          const d = noiseBuf.getChannelData(ch);
+          for (let i = 0; i < d.length; i++) d[i] = rnd();
+        }
+        const irBuf = ctx.createBuffer(2, SR * 1.8, SR);
+        for (let ch = 0; ch < 2; ch++) {
+          const d = irBuf.getChannelData(ch);
+          for (let i = 0; i < d.length; i++)
+            d[i] = rnd() * Math.pow(1 - i / d.length, 3.2) * (i < 240 ? i / 240 : 1);
+        }
+
+        const master = ctx.createGain();
+        master.gain.value = 0.82;
+        const comp = ctx.createDynamicsCompressor();
+        setP(comp, { threshold: -16, knee: 10, ratio: 3.5, attack: 0.004, release: 0.14 });
+        const limiter = ctx.createDynamicsCompressor();
+        setP(limiter, { threshold: -3, knee: 0, ratio: 20, attack: 0.001, release: 0.08 });
+        master.connect(comp);
+        comp.connect(limiter);
+        limiter.connect(ctx.destination);
+        const verb = ctx.createConvolver();
+        verb.buffer = irBuf;
+        const verbOut = ctx.createGain();
+        verbOut.gain.value = 0.32;
+        verb.connect(verbOut);
+        verbOut.connect(master);
+        const drums = gain(1.0, master);
+        const music = gain(0.62, master);
+        const epBus = ctx.createBiquadFilter();
+        epBus.type = "lowpass";
+        epBus.frequency.value = 4200;
+        epBus.Q.value = 0.4;
+        epBus.connect(music);
+        const epSend = gain(0.5, verb);
+        epBus.connect(epSend);
+
+        function setP(node, o) {
+          for (const k in o) node[k].value = o[k];
+        }
+        function gain(v, to) {
+          const g = ctx.createGain();
+          g.gain.value = v;
+          if (to) g.connect(to);
+          return g;
+        }
+        function env(g, t, a, peak, d, sustain = 0.0001) {
+          g.gain.setValueAtTime(0.0001, t);
+          g.gain.exponentialRampToValueAtTime(peak, t + a);
+          g.gain.exponentialRampToValueAtTime(Math.max(0.0001, sustain), t + a + d);
+        }
+        function noise(t, dur, filters, peak, a, d, to, pan = 0) {
+          const src = ctx.createBufferSource();
+          src.buffer = noiseBuf;
+          let node = src;
+          for (const [type, f, q] of filters) {
+            const bq = ctx.createBiquadFilter();
+            bq.type = type;
+            bq.frequency.value = f;
+            bq.Q.value = q ?? 0.7;
+            node.connect(bq);
+            node = bq;
+          }
+          const g = ctx.createGain();
+          env(g, t, a, peak, d);
+          const p = ctx.createStereoPanner();
+          p.pan.value = pan;
+          node.connect(g);
+          g.connect(p);
+          p.connect(to);
+          src.start(t, Math.abs(t * 7.31) % 1.5);
+          src.stop(t + dur);
+          return { src, g };
+        }
+        function kick(t, amp = 0.95) {
+          const o = ctx.createOscillator(),
+            g = ctx.createGain();
+          o.frequency.setValueAtTime(150, t);
+          o.frequency.exponentialRampToValueAtTime(52, t + 0.09);
+          o.frequency.exponentialRampToValueAtTime(42, t + 0.38);
+          env(g, t, 0.003, amp, 0.42);
+          o.connect(g);
+          g.connect(drums);
+          o.start(t);
+          o.stop(t + 0.5);
+          noise(t, 0.02, [["highpass", 1800]], amp * 0.16, 0.001, 0.012, drums);
+        }
+        function hat(t, amp = 0.16, open = false) {
+          noise(
+            t,
+            open ? 0.25 : 0.06,
+            [
+              ["highpass", 7600],
+              ["peaking", 10000, 1.2],
+            ],
+            amp,
+            0.001,
+            open ? 0.16 : 0.035,
+            drums,
+            0.18
+          );
+        }
+        function clap(t, amp = 0.32) {
+          for (let i = 0; i < 3; i++)
+            noise(
+              t + i * 0.011,
+              0.05,
+              [["bandpass", 1450, 1.1]],
+              amp * (1 - i * 0.2),
+              0.001,
+              0.02,
+              drums,
+              -0.1
+            );
+          const tail = noise(
+            t + 0.03,
+            0.3,
+            [["bandpass", 1300, 0.9]],
+            amp * 0.7,
+            0.002,
+            0.17,
+            drums,
+            -0.1
+          );
+          tail.g.connect(verb);
+        }
+        function tick(t, amp = 0.09) {
+          // a UI click
+          noise(t, 0.015, [["bandpass", 3400, 2.2]], amp, 0.0005, 0.008, drums, 0.25);
+          const o = ctx.createOscillator(),
+            g = ctx.createGain();
+          o.frequency.value = 2100;
+          env(g, t, 0.0005, amp * 0.35, 0.012);
+          o.connect(g);
+          g.connect(drums);
+          o.start(t);
+          o.stop(t + 0.03);
+        }
+        function swish(t, dur = 0.22, amp = 0.05, from = 500, to = 3800) {
+          const src = ctx.createBufferSource();
+          src.buffer = noiseBuf;
+          const bq = ctx.createBiquadFilter();
+          bq.type = "bandpass";
+          bq.Q.value = 1.4;
+          bq.frequency.setValueAtTime(from, t);
+          bq.frequency.exponentialRampToValueAtTime(to, t + dur);
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.0001, t);
+          g.gain.exponentialRampToValueAtTime(amp, t + dur * 0.6);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+          src.connect(bq);
+          bq.connect(g);
+          g.connect(music);
+          src.start(t, 0.3);
+          src.stop(t + dur + 0.02);
+        }
+        // Electric piano: FM tine with a decaying index, slightly detuned pairs spread left and right.
+        function epNote(t, f, dur, amp) {
+          for (const [det, pan] of [
+            [-3, -0.35],
+            [3, 0.35],
+          ]) {
+            const car = ctx.createOscillator();
+            car.frequency.value = f;
+            car.detune.value = det;
+            const mod = ctx.createOscillator();
+            mod.frequency.value = f;
+            const mi = ctx.createGain();
+            mi.gain.setValueAtTime(f * 1.6, t);
+            mi.gain.exponentialRampToValueAtTime(f * 0.12, t + 0.7);
+            mod.connect(mi);
+            mi.connect(car.frequency);
+            const tine = ctx.createOscillator();
+            tine.frequency.value = f * 7;
+            const tg = ctx.createGain();
+            env(tg, t, 0.002, amp * 0.06, 0.09);
+            const g = ctx.createGain();
+            g.gain.setValueAtTime(0.0001, t);
+            g.gain.exponentialRampToValueAtTime(amp, t + 0.008);
+            g.gain.exponentialRampToValueAtTime(amp * 0.35, t + 0.5);
+            g.gain.setValueAtTime(amp * 0.35, t + Math.max(0.5, dur - 0.12));
+            g.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.25);
+            const p = ctx.createStereoPanner();
+            p.pan.value = pan;
+            car.connect(g);
+            tine.connect(tg);
+            tg.connect(g);
+            g.connect(p);
+            p.connect(epBus);
+            [car, mod, tine].forEach((o) => {
+              o.start(t);
+              o.stop(t + dur + 0.3);
+            });
+          }
+        }
+        const hz = (m) => 440 * Math.pow(2, (m - 69) / 12);
+        const chord = (t, notes, dur, amp = 0.07) =>
+          notes.forEach((m) => epNote(t, hz(m), dur, amp));
+        function bass(t, m, dur = 0.22, amp = 0.34) {
+          const o = ctx.createOscillator();
+          o.type = "sine";
+          o.frequency.value = hz(m);
+          const o2 = ctx.createOscillator();
+          o2.type = "triangle";
+          o2.frequency.value = hz(m) * 2;
+          const g2 = gain(0.12);
+          o2.connect(g2);
+          const lp = ctx.createBiquadFilter();
+          lp.type = "lowpass";
+          lp.frequency.value = 700;
+          const g = ctx.createGain();
+          env(g, t, 0.006, amp, dur);
+          o.connect(lp);
+          g2.connect(lp);
+          lp.connect(g);
+          g.connect(music);
+          o.start(t);
+          o2.start(t);
+          o.stop(t + dur + 0.05);
+          o2.stop(t + dur + 0.05);
+        }
+        function hit(t, amp = 0.5, big = false) {
+          const o = ctx.createOscillator(),
+            g = ctx.createGain();
+          o.frequency.setValueAtTime(big ? 95 : 130, t);
+          o.frequency.exponentialRampToValueAtTime(big ? 34 : 62, t + (big ? 0.9 : 0.28));
+          env(g, t, 0.003, amp * (big ? 0.95 : 0.55), big ? 1.0 : 0.32);
+          o.connect(g);
+          g.connect(drums);
+          o.start(t);
+          o.stop(t + 1.2);
+          const n = noise(
+            t,
+            big ? 1.6 : 0.5,
+            [["highpass", big ? 2600 : 3800]],
+            amp * (big ? 0.22 : 0.12),
+            0.002,
+            big ? 1.1 : 0.3,
+            drums
+          );
+          n.g.connect(verb);
+          noise(t, 0.03, [["highpass", 5200]], amp * 0.25, 0.0005, 0.02, drums);
+        }
+        function bell(t, f, amp = 0.05) {
+          const car = ctx.createOscillator();
+          car.frequency.value = f;
+          const mod = ctx.createOscillator();
+          mod.frequency.value = f * 3.5;
+          const mi = ctx.createGain();
+          mi.gain.setValueAtTime(f * 2.2, t);
+          mi.gain.exponentialRampToValueAtTime(f * 0.05, t + 1.4);
+          mod.connect(mi);
+          mi.connect(car.frequency);
+          const g = ctx.createGain();
+          env(g, t, 0.002, amp, 1.6);
+          car.connect(g);
+          g.connect(epBus);
+          g.connect(verb);
+          car.start(t);
+          mod.start(t);
+          car.stop(t + 1.8);
+          mod.stop(t + 1.8);
+        }
+
+        // D minor 9, B-flat major 9, G minor 9, A7sus4 to A7, D minor 9, F major 9, B-flat major 9, C6/9, F major 9.
+        const BARS = [
+          { t: 0, ch: [50, 53, 57, 60, 64], root: 38 },
+          { t: 2, ch: [46, 50, 53, 57, 60], root: 34 },
+          { t: 4, ch: [43, 46, 50, 53, 57], root: 31 },
+          { t: 6, ch: [45, 50, 52, 55, 59], root: 33 },
+          { t: 7, ch: [45, 49, 52, 55, 58], root: 33 },
+          { t: 8, ch: [50, 53, 57, 60, 64], root: 38 },
+          { t: 10, ch: [53, 57, 60, 64, 67], root: 41 },
+          { t: 12, ch: [46, 50, 53, 57, 60], root: 34 },
+          { t: 13, ch: [48, 52, 57, 62, 64], root: 36 },
+          { t: 14, ch: [53, 57, 60, 64, 67], root: 41 },
+        ];
+        const barAt = (t) => {
+          let b = BARS[0];
+          for (const x of BARS) if (t >= x.t - 1e-6) b = x;
+          return b;
+        };
+
+        for (let i = 0; i < 30; i++) {
+          const t = i * 0.5;
+          kick(t, t >= 10 && t < 10.01 ? 1.0 : 0.92);
+          if (t >= 2) hat(t + 0.25, t >= 6 ? 0.17 : 0.13, true);
+          if (t >= 2 && i % 2 === 1 && !(t >= 9.5 && t < 10)) clap(t, 0.26);
+        }
+        for (let t = 6; t < 8; t += 0.25) hat(t + 0.125, 0.07);
+        for (let t = 10; t < 14; t += 0.25) hat(t + 0.125, 0.06);
+        // Chords: a long voicing on each bar line, a short stab on the "and" of beat 3.
+        chord(0.0, BARS[0].ch, 1.8, 0.05);
+        for (const b of BARS.slice(1))
+          chord(b.t, b.ch, b.t === 10 ? 1.9 : 0.9, b.t === 10 ? 0.095 : 0.07);
+        for (const t of [3.25, 5.25, 7.25, 9.25, 11.25, 13.25]) chord(t, barAt(t).ch, 0.32, 0.05);
+        // Bass on the off-beats once the room is open; it drops out for the last half-beat before 10.
+        for (let t = 2; t < 14.5; t += 0.5) {
+          if (t >= 9.5 && t < 10) continue;
+          const r = barAt(t + 0.25).root;
+          bass(t + 0.25, r, 0.2, 0.3);
+          if (Math.round(t * 2) % 4 === 3) bass(t + 0.375, r + 12, 0.1, 0.16);
+        }
+        for (const t of [10.0]) bass(t, 29, 1.2, 0.42);
+        // Scene changes, the riser into the biggest beat, and the logo locking.
+        [2, 4, 6, 12].forEach((t) => hit(t, 0.5));
+        hit(8, 0.7);
+        hit(10, 0.95, true);
+        {
+          const src = ctx.createBufferSource();
+          src.buffer = noiseBuf;
+          const bq = ctx.createBiquadFilter();
+          bq.type = "bandpass";
+          bq.Q.value = 2.2;
+          bq.frequency.setValueAtTime(380, 9.0);
+          bq.frequency.exponentialRampToValueAtTime(7800, 9.98);
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.0001, 9.0);
+          g.gain.exponentialRampToValueAtTime(0.22, 9.96);
+          g.gain.exponentialRampToValueAtTime(0.0001, 10.02);
+          src.connect(bq);
+          bq.connect(g);
+          g.connect(music);
+          src.start(9.0);
+          src.stop(10.05);
+          for (let t = 9.0, k = 0; t < 9.99; k++) {
+            clap(t, 0.06 + 0.16 * ((t - 9) / 1));
+            t += t < 9.5 ? 0.125 : 0.0625;
+          }
+        }
+        bell(12.42, hz(84), 0.045);
+        bell(12.43, hz(91), 0.025);
+        [4.5, 5.0, 5.5, 14.5].forEach((t) => tick(t, 0.1));
+        tick(PRESS, 0.08);
+        tick(RELEASE, 0.06);
+        [
+          [1.46, 0.16],
+          [1.97, 0.3],
+          [4.0, 0.24],
+          [6.07, 0.28],
+          [8.0, 0.18],
+          [9.95, 0.3],
+          [11.6, 0.36],
+        ].forEach(([t, d]) => swish(t, d));
+        // Final chord rings into the end; a short fade keeps the last sample clean.
+        master.gain.setValueAtTime(0.82, 14.82);
+        master.gain.linearRampToValueAtTime(0.0, 15.0);
+        return ctx.startRendering();
+      }
+      function wavBase64(buf) {
+        const n = buf.length,
+          chs = buf.numberOfChannels,
+          sr = buf.sampleRate;
+        const bytes = new ArrayBuffer(44 + n * chs * 2),
+          v = new DataView(bytes);
+        const str = (o, s) => {
+          for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i));
+        };
+        str(0, "RIFF");
+        v.setUint32(4, 36 + n * chs * 2, true);
+        str(8, "WAVE");
+        str(12, "fmt ");
+        v.setUint32(16, 16, true);
+        v.setUint16(20, 1, true);
+        v.setUint16(22, chs, true);
+        v.setUint32(24, sr, true);
+        v.setUint32(28, sr * chs * 2, true);
+        v.setUint16(32, chs * 2, true);
+        v.setUint16(34, 16, true);
+        str(36, "data");
+        v.setUint32(40, n * chs * 2, true);
+        const data = [...Array(chs)].map((_, c) => buf.getChannelData(c));
+        let o = 44;
+        for (let i = 0; i < n; i++)
+          for (let c = 0; c < chs; c++) {
+            const s = clamp(data[c][i], -1, 1);
+            v.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+            o += 2;
+          }
+        const u8 = new Uint8Array(bytes);
+        let bin = "";
+        for (let i = 0; i < u8.length; i += 0x8000)
+          bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+        return btoa(bin);
+      }
+      window.renderAudio = async () => wavBase64(await buildAudio());
+      window.seek = seek;
+
+      init().then(() => {
+        const q = new URLSearchParams(location.search);
+        if (q.has("t")) seek(parseFloat(q.get("t")));
+        else if (q.has("play")) {
+          let start = performance.now(),
+            audio = null,
+            actx = null;
+          const loop = () => {
+            const t = actx ? actx.currentTime - start : (performance.now() - start) / 1000;
+            seek(t % 15);
+            requestAnimationFrame(loop);
+          };
+          document.addEventListener("click", async () => {
+            if (actx) return;
+            const buf = await buildAudio();
+            actx = new AudioContext();
+            const src = actx.createBufferSource();
+            src.buffer = buf;
+            src.loop = true;
+            src.connect(actx.destination);
+            start = actx.currentTime + 0.05;
+            src.start(start);
+          });
+          loop();
+        } else seek(0);
+      });
+    </script>
+  </body>
+</html>

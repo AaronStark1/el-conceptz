@@ -20,11 +20,13 @@ export const contactCta = {
 export const sectionIds = {
   top: "top",
   studio: "studio",
+  showreel: "showreel",
   work: "work",
   story: "story",
   transformations: "transformations",
   gallery: "gallery",
   services: "services",
   philosophy: "philosophy",
+  drawing: "drawing",
   contact: "contact",
 } as const;
