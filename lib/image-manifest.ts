@@ -43,7 +43,7 @@ export const imageManifest: Record<string, ImageMeta> = {
   "/images/projects/brick-walnut-residence/18-garden-path.jpg": { width: 1125, height: 2000, blurDataURL:
     "data:image/webp;base64,UklGRrQAAABXRUJQVlA4IKgAAACwBACdASoOABkAPu1iqU2ppaOiMAgBMB2JYgC06d0Y9Z75syjGZSEPS6UcdbSAAP7TN79YqP8uUXcjviBdDuHGeU3cr4S7uEnMNMZHKTY4KApQ9fivPLRQGJTxPq78FNe4WjoauszAZIHsCoYoa6KW4RFzNMmKkULDvI/dK6crZof1ben37gwXikgjkXRY+KW3i1YCAfWzmne2UyjCOt89YfhI7l+IAAA=" },
   "/images/projects/brick-walnut-residence/after-elevation.jpg": { width: 2000, height: 2000, blurDataURL:
-    "data:image/webp;base64,UklGRmYAAABXRUJQVlA4IFoAAADQAQCdASoOAA4AA4BaJZQAAudIeRvLoAD+aI7VIx1f0dJ7lWmhGCSG/w61LA8HmZihW+1fxmRmH4o9mjJWMR04R2KhfbLNzi7X1rCuWU+W1NyrwNQCSkFYAAA=" },
+    "data:image/webp;base64,UklGRmYAAABXRUJQVlA4IFoAAADQAQCdASoOAA4AA4BaJZQAAudIACNkAAD+aI7VIx1f0dJ7lWmhGCSG/w61LErie69a1Dg6F/f6jcVUHqB/oTMMbJ0+hXgCAdsFOuZguWU+Yl9US55MBpMD4AA=" },
   "/images/projects/brick-walnut-residence/after-powder-room.jpg": { width: 1500, height: 2000, blurDataURL:
     "data:image/webp;base64,UklGRoQAAABXRUJQVlA4IHgAAADQAwCdASoOABMAPu1iqU2ppaOiMAgBMB2JQBYdgw4jVEkBupOsx4AA/VOXNG7qqpdz+mN5ZW+6Kmxoa3Xum3CJhSKfjzDyx1mvnEzzyMfEbMffigmy3yqX6rGlbqUb5NLOCXfvbebF42JsRN8aQvDbdgCAZB+cAAA=" },
   "/images/projects/brick-walnut-residence/after-shower.jpg": { width: 1500, height: 2000, blurDataURL:
